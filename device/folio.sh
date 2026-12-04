@@ -85,6 +85,19 @@ else
     sleep 1
 fi
 
+# Wi-Fi off. Kobo's software leaves the radio powered, and the driver then holds a kernel
+# wake lock ("WLAN") that makes every suspend return at once: the device cannot sleep. Folio
+# never uses the network. Same steps as KOReader's disable-wifi.sh for this platform.
+killall -q -TERM udhcpc default.script dhcpcd-dbus dhcpcd wpa_supplicant
+WIF=${INTERFACE:-wlan0}
+if [ -e "/sys/class/net/$WIF" ]; then
+    wpa_cli -i "$WIF" terminate > /dev/null 2>&1
+    ifconfig "$WIF" down >> "$LOG" 2>&1
+fi
+if [ -e /dev/wmtWifi ]; then
+    echo 0 > /dev/wmtWifi 2>> "$LOG" && echo "=== wifi powered off" >> "$LOG"
+fi
+
 if [ "$WATCHDOG_SECS" -gt 0 ]; then
     ( sleep "$WATCHDOG_SECS"; killall -TERM folio 2>/dev/null ) &
     WATCHDOG_PID=$!
