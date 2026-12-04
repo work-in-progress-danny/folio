@@ -314,6 +314,7 @@ The suspend, Wi-Fi and USB sequences follow those in
 [Plato](https://github.com/baskerville/plato); the touch mapping follows
 [FBInk](https://github.com/NiLuJe/FBInk)'s device table.
 
-Fonts keep their own licences, included beside each family in `assets/` and
-`device/fonts/` (mostly the SIL Open Font License). The project's own code
-has no licence file yet.
+Folio's own code is released under the [MIT License](LICENSE).
+
+Fonts are not covered by it. Each family keeps its own licence, included
+beside it in `assets/` and `device/fonts/` (mostly the SIL Open Font License).
