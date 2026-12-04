@@ -15,7 +15,9 @@ use std::rc::Rc;
 const TOP: i32 = 70;
 const FOOTER_H: i32 = 110;
 const FOOTER_PX: f32 = 28.0;
-const OVERLAY_H: i32 = 160;
+const OVERLAY_H: i32 = 196;
+/// Half-width of the footer clock's area (the clock is centred).
+const CLOCK_HALF: i32 = 90;
 const BUTTON_GAP: i32 = 20;
 
 pub struct ReaderView {
@@ -33,6 +35,10 @@ pub struct ReaderView {
     page: usize,
     overlay: bool,
     turns: u32,
+    /// Status line as last drawn in the overlay bar.
+    shown_status: Option<Status>,
+    /// Footer clock text as last drawn (only with the `footer_clock` setting).
+    shown_clock: Option<String>,
 }
 
 impl ReaderView {
@@ -47,7 +53,7 @@ impl ReaderView {
         }
         let params = Self::params(ctx);
         let laid_font = ctx.fonts.active_name().to_string();
-        let mut v = ReaderView { epub, key: key.clone(), params, laid_font, chapters: vec![None; n], anchors: vec![None; n], before, ch: 0, page: 0, overlay: false, turns: 0 };
+        let mut v = ReaderView { epub, key: key.clone(), params, laid_font, chapters: vec![None; n], anchors: vec![None; n], before, ch: 0, page: 0, overlay: false, turns: 0, shown_status: None, shown_clock: None };
         let saved = ctx.state.get(&key).map(|s| s.pos);
         let start = saved.map(|p| p.spine.min(n - 1)).unwrap_or(0);
         // First non-empty chapter at or after the saved one, else the last one before it.
@@ -227,23 +233,59 @@ impl ReaderView {
         let pw = ctx.fonts.text_width(Face::Regular, FOOTER_PX, &pct);
         let title = self.current_entry(ctx).map(|i| self.epub.toc[i].title.clone()).filter(|t| !t.is_empty());
         let title = title.unwrap_or_else(|| self.epub.title.clone());
-        let title = ctx.truncate(Face::Regular, FOOTER_PX, &title, (w - 2 * MARGIN) as f32 - pw - 40.0);
+        let mut title_max = (w - 2 * MARGIN) as f32 - pw - 40.0;
+        let clock_on = ctx.settings.footer_clock;
+        if clock_on {
+            title_max = title_max.min((w / 2 - CLOCK_HALF - 20 - MARGIN) as f32);
+        }
+        let title = ctx.truncate(Face::Regular, FOOTER_PX, &title, title_max);
         let base = h - 45;
         ctx.text(Face::Regular, FOOTER_PX, MARGIN as f32, base, &title);
         ctx.text(Face::Regular, FOOTER_PX, (w - MARGIN) as f32 - pw, base, &pct);
+        self.shown_clock = None;
+        if clock_on {
+            let c = ctx.clock_text();
+            self.draw_clock(ctx, &c);
+            self.shown_clock = Some(c);
+        }
 
         if self.overlay {
             self.draw_overlay(ctx);
         }
     }
 
-    fn draw_overlay(&self, ctx: &mut Ctx) {
+    /// Area of the overlay bar holding the status line (below the buttons).
+    fn status_area(ctx: &Ctx) -> Rect {
+        Rect { x: (ctx.w() / 2 - 200) as u32, y: (OVERLAY_H - 52) as u32, w: 400, h: 44 }
+    }
+
+    /// Draw the status centred in its area (does not clear or present).
+    fn draw_overlay_status(&mut self, ctx: &mut Ctx, st: Status) {
+        let a = Self::status_area(ctx);
+        let x = a.x as i32 + (a.w as i32 - ctx.status_width(&st)) / 2;
+        ctx.draw_status(&st, x, OVERLAY_H - 20);
+        self.shown_status = Some(st);
+    }
+
+    fn clock_area(ctx: &Ctx) -> Rect {
+        Rect { x: (ctx.w() / 2 - CLOCK_HALF) as u32, y: (ctx.h() - 45 - 30) as u32, w: (2 * CLOCK_HALF) as u32, h: 44 }
+    }
+
+    fn draw_clock(&self, ctx: &mut Ctx, text: &str) {
+        let w = ctx.w();
+        let base = ctx.h() - 45;
+        ctx.text_centered(Face::Regular, FOOTER_PX, 0, w, base, text);
+    }
+
+    fn draw_overlay(&mut self, ctx: &mut Ctx) {
         let w = ctx.w();
         ctx.canvas.fill_rect(0, 0, w, OVERLAY_H, WHITE);
         ctx.canvas.hline(0, OVERLAY_H - 4, w, 4, BLACK);
         for (r, label) in self.buttons(ctx).into_iter().zip(["Library", "Contents", "Aa", "Exit"]) {
             ctx.button(r, label);
         }
+        let st = ctx.status();
+        self.draw_overlay_status(ctx, st);
     }
 
     fn turn(&mut self, ctx: &mut Ctx, forward: bool) {
@@ -271,6 +313,45 @@ impl View for ReaderView {
         ctx.present_all(Refresh::Full);
     }
 
+    fn tick(&mut self, ctx: &mut Ctx) -> bool {
+        let mut did = false;
+        if self.overlay {
+            let st = ctx.status();
+            if self.shown_status.as_ref() != Some(&st) {
+                let a = Self::status_area(ctx);
+                ctx.canvas.fill_rect(a.x as i32, a.y as i32, a.w as i32, a.h as i32, WHITE);
+                self.draw_overlay_status(ctx, st);
+                ctx.present(a, Refresh::Page);
+                did = true;
+            }
+        }
+        if ctx.settings.footer_clock {
+            let c = ctx.clock_text();
+            if self.shown_clock.as_deref() != Some(c.as_str()) {
+                let a = Self::clock_area(ctx);
+                ctx.canvas.fill_rect(a.x as i32, a.y as i32, a.w as i32, a.h as i32, WHITE);
+                self.draw_clock(ctx, &c);
+                self.shown_clock = Some(c);
+                ctx.present(a, Refresh::Page);
+                did = true;
+            }
+        }
+        did
+    }
+
+    fn on_sleep(&mut self, ctx: &mut Ctx) {
+        self.save(ctx);
+    }
+
+    fn sleep_info(&self) -> Option<(String, String)> {
+        let title = if self.epub.title.trim().is_empty() {
+            Path::new(&self.key).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            self.epub.title.clone()
+        };
+        Some((title, self.epub.author.clone()))
+    }
+
     fn goto(&mut self, ctx: &mut Ctx, entry: usize) {
         self.overlay = false;
         self.goto_entry(ctx, entry);
@@ -290,8 +371,8 @@ impl View for ReaderView {
 
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
-            Event::Quit | Event::Power => Action::Exit,
-            Event::Tick => Action::None,
+            Event::Quit => Action::Exit,
+            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
             Event::SwipeLeft => {
                 self.turn(ctx, true);
                 Action::None

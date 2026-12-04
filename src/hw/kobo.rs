@@ -1,0 +1,132 @@
+//! Kobo Clara BW (spaBW, MediaTek) hardware access via sysfs.
+
+use super::{Battery, Hw};
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::Path;
+use std::time::Duration;
+
+/// Fuel gauge (KOReader device.lua `KoboSpaBW.battery_sysfs`).
+const BATTERY_DIR: &str = "/sys/class/power_supply/bd71827_bat";
+/// White LED brightness 0-100 (`frontlight_settings.frontlight_white`).
+const LIGHT_WHITE: &str = "/sys/class/backlight/mxc_msp430.0/brightness";
+/// Warm/cold mixer (`frontlight_settings.frontlight_mixer`), native range 0..=NL_MAX.
+const LIGHT_MIXER: &str = "/sys/class/backlight/lm3630a_led/color";
+/// `nl_max = 10`, `nl_inverted = true`: cold is 10, warm is 0.
+const NL_MAX: u32 = 10;
+const STATE_EXTENDED: &str = "/sys/power/state-extended";
+const STATE: &str = "/sys/power/state";
+
+pub struct KoboHw {
+    warned: HashSet<&'static str>,
+    warmth: bool,
+}
+
+impl KoboHw {
+    pub fn new() -> KoboHw {
+        KoboHw { warned: HashSet::new(), warmth: Path::new(LIGHT_MIXER).exists() }
+    }
+
+    /// Log a failure once per `key`.
+    fn warn(&mut self, key: &'static str, msg: String) {
+        if self.warned.insert(key) {
+            log!("hw: {key}: {msg}");
+        }
+    }
+
+    fn write(&mut self, key: &'static str, path: &str, value: &str) -> Result<(), String> {
+        let r = std::fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .and_then(|mut f| f.write_all(value.as_bytes()))
+            .map_err(|e| format!("write {value:?} to {path}: {e}"));
+        if let Err(e) = &r {
+            self.warn(key, e.clone());
+        }
+        r
+    }
+
+    fn read(&mut self, key: &'static str, name: &str) -> Option<String> {
+        let path = format!("{BATTERY_DIR}/{name}");
+        match std::fs::read_to_string(&path) {
+            Ok(s) => Some(s.trim().to_string()),
+            Err(e) => {
+                self.warn(key, format!("read {path}: {e}"));
+                None
+            }
+        }
+    }
+}
+
+impl Hw for KoboHw {
+    fn battery(&mut self) -> Battery {
+        let percent = self.read("battery capacity", "capacity").and_then(|s| s.parse::<u32>().ok()).map(|p| p.min(100));
+        // KOReader powerd.lua isChargingHW: anything but "Discharging" counts as charging
+        // (an unreadable status is treated as not charging).
+        let charging = self.read("battery status", "status").is_some_and(|s| s != "Discharging");
+        Battery { percent, charging }
+    }
+
+    fn has_warmth(&self) -> bool {
+        self.warmth
+    }
+
+    fn set_brightness(&mut self, percent: u32) {
+        let _ = self.write("frontlight brightness", LIGHT_WHITE, &percent.min(100).to_string());
+    }
+
+    fn set_warmth(&mut self, percent: u32) {
+        if !self.warmth {
+            return;
+        }
+        // Percent -> native scale (0..=NL_MAX), then inverted for the mixer.
+        let native = (percent.min(100) * NL_MAX + 50) / 100;
+        let _ = self.write("frontlight warmth", LIGHT_MIXER, &(NL_MAX - native).to_string());
+    }
+
+    /// Sequence from Plato's suspend.sh / resume.sh and KOReader's `Kobo:suspend`, `_doSuspend`, `resume`.
+    fn suspend(&mut self) -> Result<(), String> {
+        // KOReader: on MTK any suspend while plugged in hangs the kernel; never try it.
+        if self.battery().charging {
+            return Err("charger connected (suspend would hang the kernel on MTK)".into());
+        }
+        // Flag subsystems (touch panel etc.) for suspend.
+        self.write("state-extended", STATE_EXTENDED, "1")?;
+        // Both reference sequences sleep 2 s between the two writes ("because of reasons").
+        std::thread::sleep(Duration::from_secs(2));
+        // SAFETY: sync() takes no arguments and has no failure mode.
+        unsafe { libc::sync() };
+        let r = self.write("state", STATE, "mem");
+        // Blocks until wake. Whether or not it succeeded, unflag the subsystems
+        // (KOReader does this on refusal too, mimicking nickel's 1 -> mem -> 0 loop).
+        let _ = self.write("state-extended", STATE_EXTENDED, "0");
+        // KOReader's resume(): "wait a bit (0.1 sec) for the kernel to catch up".
+        std::thread::sleep(Duration::from_millis(100));
+        r
+    }
+
+    fn local_time(&mut self) -> Option<(u32, u32)> {
+        // SAFETY: time() with a null pointer is always valid; localtime_r fills
+        // the zero-initialised `tm` we own and does not retain the pointers.
+        let tm = unsafe {
+            let now = libc::time(std::ptr::null_mut());
+            let mut tm: libc::tm = std::mem::zeroed();
+            if libc::localtime_r(&now, &mut tm).is_null() {
+                None
+            } else {
+                Some(tm)
+            }
+        };
+        match tm {
+            Some(tm) => Some((tm.tm_hour as u32 % 24, tm.tm_min as u32 % 60)),
+            None => {
+                self.warn("localtime", "localtime_r failed".into());
+                None
+            }
+        }
+    }
+
+    fn pause(&mut self, ms: u64) {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}

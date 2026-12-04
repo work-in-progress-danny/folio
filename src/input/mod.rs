@@ -12,6 +12,9 @@ pub enum Event {
     SwipeUp,
     SwipeDown,
     Power,
+    /// Sleep cover closed / hall sensor active.
+    CoverClosed,
+    CoverOpened,
     /// Roughly once a second while nothing else happens (device only; the
     /// host script emits it for the token `tick`). Views ignore it unless
     /// they need time-based behaviour.
@@ -22,4 +25,8 @@ pub enum Event {
 pub trait Input {
     /// Block until the next event.
     fn next_event(&mut self) -> Event;
+    /// Throw away everything that arrives (or is already queued) during the
+    /// next `ms` milliseconds. Used after waking so the waking press is not
+    /// acted on twice. Scripted input has nothing to discard.
+    fn discard_for(&mut self, _ms: u64) {}
 }

@@ -1,5 +1,5 @@
 //! Host backend: events from a `--script` string such as
-//! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;next:5` (`next:N` = N next-page taps).
+//! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;tick;coverclose;coveropen;next:5` (`next:N` = N next-page taps).
 
 use super::{Event, Input};
 use std::collections::VecDeque;
@@ -23,6 +23,8 @@ impl ScriptInput {
                 "swipeup" => Event::SwipeUp,
                 "swipedown" => Event::SwipeDown,
                 "power" => Event::Power,
+                "coverclose" => Event::CoverClosed,
+                "coveropen" => Event::CoverOpened,
                 "tick" => Event::Tick,
                 "quit" => Event::Quit,
                 t => {

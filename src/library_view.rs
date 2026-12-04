@@ -1,6 +1,6 @@
 //! Start screen: the list of books.
 
-use crate::display::Refresh;
+use crate::display::{Rect, Refresh};
 use crate::gfx::Face;
 use crate::input::Event;
 use crate::library::{self, Entry};
@@ -11,6 +11,8 @@ const HEADER_H: i32 = 140;
 const FOOTER_H: i32 = 100;
 const ROW_H: i32 = 150;
 const LABEL_H: i32 = 56;
+/// Width of the status area in the header, right-aligned just left of the "Aa" button.
+const STATUS_W: i32 = 260;
 
 enum Item {
     Label(&'static str),
@@ -26,6 +28,8 @@ pub struct LibraryView {
     turns: u32,
     /// Hit boxes of the books on the current page: (y0, y1, book index).
     hits: Vec<(i32, i32, usize)>,
+    /// Status line as last drawn in the header.
+    shown: Option<Status>,
 }
 
 fn show_scanning(ctx: &mut Ctx, new: usize) {
@@ -98,7 +102,7 @@ impl LibraryView {
             used += height(it);
         }
         pages.push((start, items.len()));
-        LibraryView { books, items, pages, page: 0, turns: 0, hits: Vec::new() }
+        LibraryView { books, items, pages, page: 0, turns: 0, hits: Vec::new(), shown: None }
     }
 
     fn render(&mut self, ctx: &mut Ctx) {
@@ -109,6 +113,8 @@ impl LibraryView {
         let er = exit_rect(w);
         ctx.button(er, "Exit");
         ctx.button(aa_rect(w, EXIT_Y, EXIT_H), "Aa");
+        let st = ctx.status();
+        self.draw_status(ctx, st);
         ctx.canvas.hline(MARGIN, HEADER_H - 6, w - 2 * MARGIN, 2, BLACK);
 
         self.hits.clear();
@@ -153,6 +159,25 @@ impl LibraryView {
         ctx.text_centered(Face::Regular, 30.0, 0, w, base, &format!("page {} of {}", self.page + 1, n));
     }
 
+    fn header_base(ctx: &Ctx) -> i32 {
+        EXIT_Y + EXIT_H / 2 + (ctx.fonts.ascent(Face::Bold, 44.0) * 0.35) as i32
+    }
+
+    /// Area of the header holding the status line.
+    fn status_area(ctx: &Ctx) -> Rect {
+        let right = aa_rect(ctx.w(), EXIT_Y, EXIT_H).0 - 30;
+        let top = Self::header_base(ctx) - 36;
+        Rect { x: (right - STATUS_W) as u32, y: top as u32, w: STATUS_W as u32, h: 52 }
+    }
+
+    /// Draw the status right-aligned in its area (does not clear or present).
+    fn draw_status(&mut self, ctx: &mut Ctx, st: Status) {
+        let a = Self::status_area(ctx);
+        let x = a.x as i32 + a.w as i32 - ctx.status_width(&st);
+        ctx.draw_status(&st, x, Self::header_base(ctx));
+        self.shown = Some(st);
+    }
+
     fn turn_to(&mut self, ctx: &mut Ctx, page: usize) {
         if page == self.page {
             return;
@@ -180,10 +205,22 @@ impl View for LibraryView {
         ctx.present_all(Refresh::Full);
     }
 
+    fn tick(&mut self, ctx: &mut Ctx) -> bool {
+        let st = ctx.status();
+        if self.shown.as_ref() == Some(&st) {
+            return false;
+        }
+        let a = Self::status_area(ctx);
+        ctx.canvas.fill_rect(a.x as i32, a.y as i32, a.w as i32, a.h as i32, WHITE);
+        self.draw_status(ctx, st);
+        ctx.present(a, Refresh::Page);
+        true
+    }
+
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
-            Event::Quit | Event::Power => Action::Exit,
-            Event::Tick => Action::None,
+            Event::Quit => Action::Exit,
+            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
             Event::SwipeLeft | Event::SwipeUp => {
                 self.next(ctx);
                 Action::None

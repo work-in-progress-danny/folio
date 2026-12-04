@@ -8,9 +8,11 @@ mod display;
 mod doc;
 mod epub;
 mod gfx;
+mod hw;
 mod input;
 mod library;
 mod library_view;
+mod power;
 mod reader_view;
 mod settings;
 mod settings_view;
@@ -19,6 +21,7 @@ mod text;
 mod ui;
 
 use display::Display;
+use hw::Hw;
 use input::Input;
 use std::path::PathBuf;
 
@@ -83,6 +86,16 @@ fn device_backends() -> Result<(Box<dyn Display>, Box<dyn Input>), String> {
     Err("no device backend on this OS; use --png <dir> (or --no-png) --script <events>".into())
 }
 
+#[cfg(target_os = "linux")]
+fn device_hw() -> Box<dyn Hw> {
+    Box::new(hw::kobo::KoboHw::new())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn device_hw() -> Box<dyn Hw> {
+    Box::new(hw::fake::FakeHw::new())
+}
+
 fn main() {
     log::ms();
     let args = parse_args().unwrap_or_else(|e| fail(e));
@@ -131,7 +144,8 @@ fn main() {
     };
     let fonts = gfx::Fonts::new(catalog, &want).unwrap_or_else(|e| fail(format!("fonts: {e}")));
     let book = args.book.map(|p| p.canonicalize().unwrap_or(p));
-    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir).run(book);
+    let mut hw: Box<dyn Hw> = if args.png.is_some() || args.no_png { Box::new(hw::fake::FakeHw::from_env()) } else { device_hw() };
+    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, hw.as_mut()).run(book);
     log!("exiting with {code}");
     std::process::exit(code);
 }
