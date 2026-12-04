@@ -3,7 +3,10 @@
 #[macro_use]
 mod log;
 mod app;
+mod ascii_cover;
 mod contents_view;
+mod cover_view;
+mod covers;
 mod display;
 mod doc;
 mod epub;
@@ -12,6 +15,7 @@ mod hw;
 mod input;
 mod library;
 mod library_view;
+mod menu;
 mod power;
 mod reader_view;
 mod settings;

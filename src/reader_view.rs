@@ -1,10 +1,13 @@
-//! The reader: full-screen text, footer, tap-to-toggle overlay.
+//! The reader: full-screen text, footer, tap-to-toggle menu panel.
 
 use crate::display::{Rect, Refresh};
+use crate::ascii_cover;
 use crate::contents_view::ContentsView;
+use crate::cover_view::CoverView;
 use crate::epub::{self, Epub};
 use crate::gfx::Face;
 use crate::input::Event;
+use crate::menu::{self, Hit, Kind};
 use crate::state::Pos;
 use crate::text::{self, Page, Params};
 use crate::ui::*;
@@ -15,13 +18,33 @@ use std::rc::Rc;
 const TOP: i32 = 70;
 const FOOTER_H: i32 = 110;
 const FOOTER_PX: f32 = 28.0;
+/// Taps in the top this many pixels open the menu (not the menu's own height).
 const OVERLAY_H: i32 = 196;
 /// Half-width of the footer clock's area (the clock is centred).
 const CLOCK_HALF: i32 = 90;
-const BUTTON_GAP: i32 = 20;
+
+const TITLE_SEP: &str = " \u{b7} ";
+
+/// "page P of N" (capitalised when it stands alone) for 0-based page `page` of `n`.
+fn page_part(page: usize, n: usize) -> String {
+    format!("page {} of {}", page + 1, n.max(1))
+}
+
+/// "<title> \u{b7} page P of N", or "Page P of N" without a title.
+fn join_line(title: Option<&str>, page: &str) -> String {
+    match title {
+        Some(t) => format!("{t}{TITLE_SEP}{page}"),
+        None => {
+            let mut c = page.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
 
 pub struct ReaderView {
     epub: Epub,
+    /// The book's chosen cover (style, variation); None = automatic.
+    cover_choice: Option<crate::covers::Choice>,
     key: String,
     params: Params,
     /// Family the chapters were laid out with.
@@ -35,7 +58,7 @@ pub struct ReaderView {
     page: usize,
     overlay: bool,
     turns: u32,
-    /// Status line as last drawn in the overlay bar.
+    /// Status line as last drawn in the menu panel.
     shown_status: Option<Status>,
     /// Footer clock text as last drawn (only with the `footer_clock` setting).
     shown_clock: Option<String>,
@@ -53,7 +76,7 @@ impl ReaderView {
         }
         let params = Self::params(ctx);
         let laid_font = ctx.fonts.active_name().to_string();
-        let mut v = ReaderView { epub, key: key.clone(), params, laid_font, chapters: vec![None; n], anchors: vec![None; n], before, ch: 0, page: 0, overlay: false, turns: 0, shown_status: None, shown_clock: None };
+        let mut v = ReaderView { epub, key: key.clone(), params, laid_font, chapters: vec![None; n], anchors: vec![None; n], before, ch: 0, page: 0, overlay: false, turns: 0, shown_status: None, shown_clock: None, cover_choice: ctx.covers.get(&key) };
         let saved = ctx.state.get(&key).map(|s| s.pos);
         let start = saved.map(|p| p.spine.min(n - 1)).unwrap_or(0);
         // First non-empty chapter at or after the saved one, else the last one before it.
@@ -111,7 +134,19 @@ impl ReaderView {
     fn save(&mut self, ctx: &mut Ctx) {
         let pages = self.pages(ctx, self.ch);
         if let Some(p) = pages.get(self.page) {
-            ctx.state.set(&self.key, Pos { spine: self.ch, block: p.start.0, word: p.start.1 });
+            let percent = self.stored_percent(ctx);
+            ctx.state.set(&self.key, Pos { spine: self.ch, block: p.start.0, word: p.start.1 }, percent);
+        }
+    }
+
+    /// Progress to store: 100 only on the very last page of the book, else `percent()` up to 99.
+    fn stored_percent(&mut self, ctx: &Ctx) -> u8 {
+        let on_last = self.page + 1 >= self.pages(ctx, self.ch).len()
+            && (self.ch + 1..self.chapters.len()).all(|i| self.pages(ctx, i).is_empty());
+        if on_last {
+            100
+        } else {
+            self.percent().min(99) as u8
         }
     }
 
@@ -152,16 +187,6 @@ impl ReaderView {
         let size = (self.before[self.ch + 1] - self.before[self.ch]) as f64;
         let done = self.before[self.ch] as f64 + size * (self.page + 1) as f64 / n as f64;
         ((done / *self.before.last().unwrap() as f64) * 100.0).round().min(100.0) as u32
-    }
-
-    fn overlay_rect(&self, ctx: &Ctx) -> Rect {
-        Rect { x: 0, y: 0, w: ctx.canvas.w, h: OVERLAY_H as u32 }
-    }
-
-    /// Overlay buttons, left to right: Library, Contents, Aa, Exit.
-    fn buttons(&self, ctx: &Ctx) -> [(i32, i32, i32, i32); 4] {
-        let bw = (ctx.w() - 2 * MARGIN - 3 * BUTTON_GAP) / 4;
-        std::array::from_fn(|i| (MARGIN + i as i32 * (bw + BUTTON_GAP), 30, bw, 100))
     }
 
     /// Index of the table-of-contents entry containing the current position: the last entry
@@ -215,7 +240,6 @@ impl ReaderView {
 
     fn render(&mut self, ctx: &mut Ctx) {
         ctx.clear();
-        let (w, h) = (ctx.w(), ctx.h());
         let pages = self.pages(ctx, self.ch);
         if let Some(page) = pages.get(self.page) {
             for l in &page.lines {
@@ -228,20 +252,8 @@ impl ReaderView {
             }
         }
 
-        // Footer: chapter (or book) title at left, percent at right.
-        let pct = format!("{}%", self.percent());
-        let pw = ctx.fonts.text_width(Face::Regular, FOOTER_PX, &pct);
-        let title = self.current_entry(ctx).map(|i| self.epub.toc[i].title.clone()).filter(|t| !t.is_empty());
-        let title = title.unwrap_or_else(|| self.epub.title.clone());
-        let mut title_max = (w - 2 * MARGIN) as f32 - pw - 40.0;
+        // Footer: only the optional centred clock (title and progress live in the menu).
         let clock_on = ctx.settings.footer_clock;
-        if clock_on {
-            title_max = title_max.min((w / 2 - CLOCK_HALF - 20 - MARGIN) as f32);
-        }
-        let title = ctx.truncate(Face::Regular, FOOTER_PX, &title, title_max);
-        let base = h - 45;
-        ctx.text(Face::Regular, FOOTER_PX, MARGIN as f32, base, &title);
-        ctx.text(Face::Regular, FOOTER_PX, (w - MARGIN) as f32 - pw, base, &pct);
         self.shown_clock = None;
         if clock_on {
             let c = ctx.clock_text();
@@ -254,19 +266,6 @@ impl ReaderView {
         }
     }
 
-    /// Area of the overlay bar holding the status line (below the buttons).
-    fn status_area(ctx: &Ctx) -> Rect {
-        Rect { x: (ctx.w() / 2 - 200) as u32, y: (OVERLAY_H - 52) as u32, w: 400, h: 44 }
-    }
-
-    /// Draw the status centred in its area (does not clear or present).
-    fn draw_overlay_status(&mut self, ctx: &mut Ctx, st: Status) {
-        let a = Self::status_area(ctx);
-        let x = a.x as i32 + (a.w as i32 - ctx.status_width(&st)) / 2;
-        ctx.draw_status(&st, x, OVERLAY_H - 20);
-        self.shown_status = Some(st);
-    }
-
     fn clock_area(ctx: &Ctx) -> Rect {
         Rect { x: (ctx.w() / 2 - CLOCK_HALF) as u32, y: (ctx.h() - 45 - 30) as u32, w: (2 * CLOCK_HALF) as u32, h: 44 }
     }
@@ -277,16 +276,50 @@ impl ReaderView {
         ctx.text_centered(Face::Regular, FOOTER_PX, 0, w, base, text);
     }
 
+    /// Title (the file name without a title), author and cover seed of this book.
+    fn cover_basis(&self) -> (String, String, u64) {
+        let title = if self.epub.title.trim().is_empty() {
+            Path::new(&self.key).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            self.epub.title.clone()
+        };
+        let seed = ascii_cover::seed(&title, &self.epub.author, self.before.last().copied().unwrap_or(0));
+        (title, self.epub.author.clone(), seed)
+    }
+
+    /// Second header line of the menu: left text "<contents title> \u{b7} page P of N" (title
+    /// truncated to fit) and right text "NN% of book".
+    fn chapter_line(&mut self, ctx: &Ctx) -> (String, String) {
+        let n = self.pages(ctx, self.ch).len();
+        let tail = page_part(self.page, n);
+        let right = format!("{}% of book", self.percent());
+        let title = self.current_entry(ctx).map(|i| self.epub.toc[i].title.clone()).filter(|t| !t.trim().is_empty());
+        let rw = ctx.fonts.text_width(Face::Regular, 28.0, &right);
+        let room = (ctx.w() - 2 * MARGIN) as f32 - rw - 30.0;
+        let left = match title {
+            None => tail,
+            Some(t) => {
+                let room = room - ctx.fonts.text_width(Face::Regular, 28.0, &format!("{TITLE_SEP}{tail}"));
+                join_line(Some(&ctx.truncate(Face::Regular, 28.0, t.trim(), room)), &tail)
+            }
+        };
+        (left, right)
+    }
+
     fn draw_overlay(&mut self, ctx: &mut Ctx) {
-        let w = ctx.w();
-        ctx.canvas.fill_rect(0, 0, w, OVERLAY_H, WHITE);
-        ctx.canvas.hline(0, OVERLAY_H - 4, w, 4, BLACK);
-        let exit = ctx.exit_label();
-        for (r, label) in self.buttons(ctx).into_iter().zip(["Library", "Contents", "Aa", exit]) {
-            ctx.button(r, label);
-        }
+        let (detail, right) = self.chapter_line(ctx);
+        let title = if self.epub.title.trim().is_empty() {
+            Path::new(&self.key).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+        } else {
+            self.epub.title.clone()
+        };
         let st = ctx.status();
-        self.draw_overlay_status(ctx, st);
+        menu::draw(ctx, Kind::Reader, &title, &detail, &right, &st);
+        let panel = menu::Layout::new(ctx, Kind::Reader).h;
+        let cover = self.menu_cover_h(ctx);
+        let w = ctx.w();
+        ctx.canvas.fill_rect(0, panel, w, cover - panel, WHITE);
+        self.shown_status = Some(st);
     }
 
     fn turn(&mut self, ctx: &mut Ctx, forward: bool) {
@@ -300,11 +333,24 @@ impl ReaderView {
         self.save(ctx);
     }
 
+    /// Height of the area the open menu covers: the panel, extended down to the bottom of a
+    /// page text line that the panel's bottom edge would otherwise cut in half.
+    fn menu_cover_h(&mut self, ctx: &Ctx) -> i32 {
+        let panel = menu::Layout::new(ctx, Kind::Reader).h;
+        let pages = self.pages(ctx, self.ch);
+        let Some(page) = pages.get(self.page) else { return panel };
+        page.lines
+            .iter()
+            .map(|l| (TOP + l.y as i32, TOP + l.y as i32 + l.h as i32 + 2))
+            .find(|&(top, bottom)| top < panel && bottom > panel)
+            .map_or(panel, |(_, bottom)| bottom)
+    }
+
     fn set_overlay(&mut self, ctx: &mut Ctx, on: bool) {
         self.overlay = on;
         self.render(ctx);
-        let r = self.overlay_rect(ctx);
-        ctx.present(r, Refresh::Page);
+        let h = self.menu_cover_h(ctx);
+        ctx.present(Rect { x: 0, y: 0, w: ctx.canvas.w, h: h as u32 }, Refresh::Page);
     }
 }
 
@@ -319,9 +365,8 @@ impl View for ReaderView {
         if self.overlay {
             let st = ctx.status();
             if self.shown_status.as_ref() != Some(&st) {
-                let a = Self::status_area(ctx);
-                ctx.canvas.fill_rect(a.x as i32, a.y as i32, a.w as i32, a.h as i32, WHITE);
-                self.draw_overlay_status(ctx, st);
+                let a = menu::draw_status(ctx, Kind::Reader, &st);
+                self.shown_status = Some(st);
                 ctx.present(a, Refresh::Page);
                 did = true;
             }
@@ -344,13 +389,9 @@ impl View for ReaderView {
         self.save(ctx);
     }
 
-    fn sleep_info(&self) -> Option<(String, String)> {
-        let title = if self.epub.title.trim().is_empty() {
-            Path::new(&self.key).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
-        } else {
-            self.epub.title.clone()
-        };
-        Some((title, self.epub.author.clone()))
+    fn sleep_info(&mut self) -> Option<SleepInfo> {
+        let (title, author, seed) = self.cover_basis();
+        Some(SleepInfo { title, author, seed, style: self.cover_choice.map(|c| c.style), variation: self.cover_choice.map_or(0, |c| c.variation) })
     }
 
     fn goto(&mut self, ctx: &mut Ctx, entry: usize) {
@@ -361,6 +402,7 @@ impl View for ReaderView {
 
     fn resume(&mut self, ctx: &mut Ctx) {
         self.overlay = false;
+        self.cover_choice = ctx.covers.get(&self.key);
         let p = Self::params(ctx);
         let q = &self.params;
         if p.body_px != q.body_px || p.line_ratio != q.line_ratio || self.laid_font != ctx.fonts.active_name() {
@@ -382,28 +424,37 @@ impl View for ReaderView {
                 self.turn(ctx, false);
                 Action::None
             }
-            Event::SwipeUp | Event::SwipeDown => Action::None,
+            Event::SwipeUp | Event::SwipeDown => {
+                if self.overlay {
+                    self.set_overlay(ctx, false);
+                }
+                Action::None
+            }
             Event::Tap { x, y } => {
                 if DEBUG_TAPS {
                     ctx.debug_tap(x, y);
                 }
                 if self.overlay {
-                    let [library, contents, aa, exit] = self.buttons(ctx);
-                    if hit(library, x, y) {
-                        return Action::ToLibrary;
+                    let lay = menu::Layout::new(ctx, Kind::Reader);
+                    match menu::hit_test(&lay, ctx.w(), x, y) {
+                        Hit::LightDown => menu::adjust(ctx, Kind::Reader, false, false),
+                        Hit::LightUp => menu::adjust(ctx, Kind::Reader, false, true),
+                        Hit::WarmDown => menu::adjust(ctx, Kind::Reader, true, false),
+                        Hit::WarmUp => menu::adjust(ctx, Kind::Reader, true, true),
+                        Hit::Button(0) => return Action::ToLibrary,
+                        Hit::Button(1) => {
+                            let current = self.current_entry(ctx);
+                            let entries = self.epub.toc.iter().map(|e| (e.title.clone(), e.depth)).collect();
+                            return Action::OpenContents(ContentsView::new(self.epub.title.clone(), entries, current));
+                        }
+                        Hit::Button(2) => return Action::OpenSettings,
+                        Hit::Button(_) => {
+                            let (title, author, seed) = self.cover_basis();
+                            return Action::OpenCover(CoverView::new(self.key.clone(), title, author, seed, self.cover_choice));
+                        }
+                        Hit::Outside | Hit::Close => self.set_overlay(ctx, false),
+                        Hit::Inside => {}
                     }
-                    if hit(contents, x, y) {
-                        let current = self.current_entry(ctx);
-                        let entries = self.epub.toc.iter().map(|e| (e.title.clone(), e.depth)).collect();
-                        return Action::OpenContents(ContentsView::new(self.epub.title.clone(), entries, current));
-                    }
-                    if hit(aa, x, y) {
-                        return Action::OpenSettings;
-                    }
-                    if hit(exit, x, y) {
-                        return Action::Exit;
-                    }
-                    self.set_overlay(ctx, false);
                 } else if y < OVERLAY_H {
                     self.set_overlay(ctx, true);
                 } else {
@@ -413,5 +464,22 @@ impl View for ReaderView {
                 Action::None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_numbers_first_and_last() {
+        assert_eq!(page_part(0, 5), "page 1 of 5");
+        assert_eq!(page_part(4, 5), "page 5 of 5");
+    }
+
+    #[test]
+    fn line_with_and_without_title() {
+        assert_eq!(join_line(Some("The Arrival"), &page_part(2, 5)), "The Arrival \u{b7} page 3 of 5");
+        assert_eq!(join_line(None, &page_part(0, 1)), "Page 1 of 1");
     }
 }

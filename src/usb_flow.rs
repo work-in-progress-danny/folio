@@ -204,6 +204,7 @@ impl App<'_> {
     fn reopen(&mut self, view: &mut Box<dyn View>) {
         let dir = self.ctx.state_dir.clone();
         self.ctx.state = State::load(&dir);
+        self.ctx.covers = crate::covers::Covers::load(&dir);
         self.ctx.settings = Settings::load(&dir);
         *view = Box::new(LibraryView::new(&mut self.ctx));
         self.note("library");
@@ -220,12 +221,12 @@ mod tests {
     use crate::usb::{FakeShared, FakeUsb};
 
     // Button centres (1072x1448): prompt "Transfer files" / "Just charge", Disconnect,
-    // failure "Back", and the Library header "USB" button.
+    // failure "Back", and the Library menu: the header menu button then "USB transfer".
     const TRANSFER: &str = "tap:536,700";
     const CHARGE: &str = "tap:536,900";
     const DISCONNECT: &str = "tap:536,850";
     const BACK: &str = "tap:536,1150";
-    const USB_BTN: &str = "tap:500,60";
+    const USB_BTN: &str = "tap:942,65;tap:535,420";
 
     fn run(script: &str, fail: bool) -> (i32, Vec<&'static str>, Vec<&'static str>) {
         let dir = std::env::temp_dir().join(format!("folio-usb-test-{}-{}", std::process::id(), script.len()));

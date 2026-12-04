@@ -146,7 +146,8 @@ impl<'a> App<'a> {
         let (w, h) = display.size();
         let state = State::load(&state_dir);
         let settings = Settings::load(&state_dir);
-        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, settings, root, state_dir, hw, boot: false };
+        let covers = crate::covers::Covers::load(&state_dir);
+        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, settings, root, state_dir, hw, boot: false };
         ctx.hw.set_brightness(ctx.settings.light);
         if ctx.hw.has_warmth() {
             ctx.hw.set_warmth(ctx.settings.warmth);
@@ -213,7 +214,7 @@ impl<'a> App<'a> {
                 match pm.filter(ev, &mut self.ctx, view.as_mut()) {
                     Intercept::Swallow => continue,
                     Intercept::Sleep => {
-                        let info = view.sleep_info().or_else(|| parent.as_ref().and_then(|p| p.sleep_info()));
+                        let info = view.sleep_info().or_else(|| parent.as_mut().and_then(|p| p.sleep_info()));
                         match power::sleep(&mut self.ctx, &mut *self.input, view.as_mut(), info) {
                             power::SleepEnd::Quit => return 0,
                             power::SleepEnd::PowerOff => return EXIT_POWER_OFF,
@@ -251,6 +252,19 @@ impl<'a> App<'a> {
                     let cv: Box<dyn View> = Box::new(cv);
                     parent = Some(std::mem::replace(&mut view, cv));
                     view.enter(&mut self.ctx);
+                    continue;
+                }
+                Action::OpenCover(cv) => {
+                    let cv: Box<dyn View> = Box::new(cv);
+                    parent = Some(std::mem::replace(&mut view, cv));
+                    view.enter(&mut self.ctx);
+                    continue;
+                }
+                Action::CloseCover => {
+                    if let Some(p) = parent.take() {
+                        view = p;
+                        view.resume(&mut self.ctx);
+                    }
                     continue;
                 }
                 Action::CloseContents(target) => {

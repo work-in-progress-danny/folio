@@ -2,6 +2,7 @@
 //!
 //! `App` passes every event through `Pm::filter` before the view sees it.
 
+use crate::ascii_cover;
 use crate::display::Refresh;
 use crate::gfx::Face;
 use crate::input::{Event, Input};
@@ -94,11 +95,120 @@ fn wrap(ctx: &Ctx, face: Face, px: f32, s: &str, max_w: f32, max_lines: usize) -
     lines.into_iter().map(|l| ctx.truncate(face, px, &l, max_w)).collect()
 }
 
-/// Full-screen sleep screen: title and author centred, "Sleeping" under them, battery at the bottom.
-fn draw_sleep_screen(ctx: &mut Ctx, info: Option<(String, String)>) {
+/// Grid cell size and glyph size of the ASCII-art cover.
+const CELL_W: i32 = 15;
+const CELL_H: i32 = 26;
+const CELL_PX: f32 = 24.0;
+
+/// Height of the picker's control bar: the plate stays above it when there is no status patch.
+pub const PICKER_BAR_H: i32 = 130;
+
+/// The generated ASCII-art cover over the whole screen with a title plate over it, as the sleep
+/// screen and the cover picker both show it. With `patch` a small "Sleeping" + battery patch sits in
+/// the bottom-right corner; without it the plate is kept above the picker's bar. The grid is
+/// centred and clipped by the canvas; the plate and the patch are snapped to whole cells.
+pub fn draw_cover_art(ctx: &mut Ctx, info: &SleepInfo, patch: bool) {
     ctx.clear();
     let (w, h) = (ctx.w(), ctx.h());
-    let (title, author) = info.unwrap_or_else(|| ("Folio".to_string(), String::new()));
+    let cols = (w + CELL_W - 1) / CELL_W;
+    let rows = (h + CELL_H - 1) / CELL_H;
+    let (gx, gy) = ((w - cols * CELL_W) / 2, (h - rows * CELL_H) / 2);
+    let art = ascii_cover::generate(info.seed, info.style, info.variation, cols as usize, rows as usize, CELL_H as f32 / CELL_W as f32);
+    debug_assert_eq!(art.cells.len(), art.cols * art.rows);
+    let asc = ctx.fonts.ascent(Face::Regular, CELL_PX);
+    let off = ((CELL_H as f32 + asc - CELL_PX * 0.25) / 2.0) as i32;
+    for (i, &c) in art.cells.iter().enumerate() {
+        if c == b' ' {
+            continue;
+        }
+        let (col, row) = ((i % art.cols) as i32, (i / art.cols) as i32);
+        let ch = c as char;
+        let x = gx as f32 + (col * CELL_W) as f32 + (CELL_W as f32 - ctx.fonts.advance(Face::Regular, CELL_PX, ch)) / 2.0;
+        let mut buf = [0u8; 4];
+        ctx.text(Face::Regular, CELL_PX, x, gy + row * CELL_H + off, ch.encode_utf8(&mut buf));
+    }
+
+    // Status patch, bottom-right: "Sleeping" then the battery on one line.
+    let mut patch_y = h - PICKER_BAR_H;
+    if patch {
+        let b = ctx.hw.battery();
+        let pct = b.percent.map_or("--".to_string(), |p| format!("{p}%"));
+        let st = Status { text: pct, charging: b.charging };
+        let sw = ctx.status_width(&st);
+        let lw = ctx.fonts.text_width(Face::Regular, 26.0, "Sleeping").ceil() as i32;
+        let content = lw + 16 + sw;
+        let (patch_w, patch_h) = (16 + content + 24, 10 + 32 + 10);
+        // Leftmost/topmost whole cell that still leaves room; the patch runs to the screen edges.
+        let c0 = (w - patch_w - gx).div_euclid(CELL_W);
+        let r0 = (h - patch_h - gy).div_euclid(CELL_H);
+        let (patch_x, py0) = (gx + c0 * CELL_W, gy + r0 * CELL_H);
+        patch_y = py0;
+        ctx.canvas.fill_rect(patch_x, patch_y, w - patch_x, h - patch_y, WHITE);
+        let base = h - 10 - 7;
+        let x0 = w - 24 - content;
+        ctx.text(Face::Regular, 26.0, x0 as f32, base, "Sleeping");
+        ctx.draw_status(&st, x0 + lw + 16, base);
+    }
+
+    // Title plate, whole cells.
+    let mut ncols = (w * 4 / 5) / CELL_W;
+    if (cols - ncols) % 2 != 0 {
+        ncols -= 1;
+    }
+    let (pw, px) = (ncols * CELL_W, gx + (cols - ncols) / 2 * CELL_W);
+    let inner = (pw - 2 * 28) as f32;
+    let tl = wrap(ctx, Face::Bold, 46.0, &info.title, inner, 3);
+    let al = wrap(ctx, Face::Regular, 30.0, &info.author, inner, 2);
+    let (t_lh, a_lh, vpad) = (56, 38, 26);
+    let nat = 2 * vpad + tl.len() as i32 * t_lh + if al.is_empty() { 0 } else { 14 + al.len() as i32 * a_lh };
+    let nrows = (nat + CELL_H - 1) / CELL_H;
+    let ph = nrows * CELL_H;
+    let mid = match art.plate {
+        ascii_cover::Plate::Top => h / 5,
+        ascii_cover::Plate::Middle => h / 2,
+        ascii_cover::Plate::Bottom => h * 4 / 5,
+    };
+    // Row of the plate's top: at least one cell below the screen top and one above the status patch.
+    let rmin = (CELL_H - gy + CELL_H - 1).div_euclid(CELL_H);
+    let rmax = (patch_y - CELL_H - ph - gy).div_euclid(CELL_H);
+    let r = ((mid - ph / 2 - gy + CELL_H / 2).div_euclid(CELL_H)).min(rmax).max(rmin);
+    let py = gy + r * CELL_H;
+    ctx.canvas.fill_rect(px, py, pw, ph, WHITE);
+    ctx.canvas.rect_outline(px, py, pw, ph, 2, BLACK);
+    let mut top = py + vpad + (ph - nat) / 2;
+    for l in &tl {
+        let base = top + ctx.fonts.ascent(Face::Bold, 46.0) as i32;
+        ctx.text_centered(Face::Bold, 46.0, px, pw, base, l);
+        top += t_lh;
+    }
+    if !al.is_empty() {
+        top += 14;
+        for l in &al {
+            let base = top + ctx.fonts.ascent(Face::Regular, 30.0) as i32;
+            ctx.text_centered(Face::Regular, 30.0, px, pw, base, l);
+            top += a_lh;
+        }
+    }
+}
+
+fn draw_sleep_battery(ctx: &mut Ctx) {
+    let (w, h) = (ctx.w(), ctx.h());
+    let b = ctx.hw.battery();
+    let pct = b.percent.map_or("--".to_string(), |p| format!("{p}%"));
+    let st = Status { text: pct, charging: b.charging };
+    let sw = ctx.status_width(&st);
+    ctx.draw_status(&st, (w - sw) / 2, h - 110);
+}
+
+/// Full-screen sleep screen: title and author centred, "Sleeping" under them, battery at the bottom.
+/// With a book open, the generated cover instead (`draw_cover_art`).
+fn draw_sleep_screen(ctx: &mut Ctx, info: Option<SleepInfo>) {
+    if let Some(i) = info.as_ref() {
+        return draw_cover_art(ctx, i, true);
+    }
+    ctx.clear();
+    let (w, h) = (ctx.w(), ctx.h());
+    let (title, author) = info.map_or(("Folio".to_string(), String::new()), |i| (i.title, i.author));
     let max_w = (w - 2 * MARGIN) as f32;
     let tl = wrap(ctx, Face::Bold, 56.0, &title, max_w, 3);
     let al = wrap(ctx, Face::Regular, 36.0, &author, max_w, 2);
@@ -122,12 +232,7 @@ fn draw_sleep_screen(ctx: &mut Ctx, info: Option<(String, String)>) {
     }
     base += 14;
     ctx.text_centered(Face::Regular, 28.0, 0, w, base, "Sleeping");
-
-    let b = ctx.hw.battery();
-    let pct = b.percent.map_or("--".to_string(), |p| format!("{p}%"));
-    let st = Status { text: pct, charging: b.charging };
-    let sw = ctx.status_width(&st);
-    ctx.draw_status(&st, (w - sw) / 2, h - 110);
+    draw_sleep_battery(ctx);
 }
 
 enum Wake {
@@ -209,7 +314,7 @@ fn backoff(input: &mut dyn Input) -> Option<Wake> {
 /// Show the sleep screen, switch the light off and suspend until a real wake-up,
 /// then restore the light and redraw `view`. Only a real wake, Quit or the power-off
 /// deadline ends it: failures back off on the sleep screen and try again.
-pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Option<(String, String)>) -> SleepEnd {
+pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Option<SleepInfo>) -> SleepEnd {
     log!("sleep: going to sleep");
     view.on_sleep(ctx);
     ctx.settings.save();

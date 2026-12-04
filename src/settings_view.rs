@@ -1,4 +1,4 @@
-//! Text settings: size, line spacing, frontlight, auto sleep and the font list.
+//! Text settings: size, line spacing, auto sleep and the font list (the frontlight is in the menu).
 
 use crate::display::Refresh;
 use crate::gfx::Face;
@@ -6,8 +6,6 @@ use crate::input::Event;
 use crate::ui::*;
 
 const HEADER_H: i32 = 134;
-const CTRL_H: i32 = 84;
-const CTRL_W: i32 = 130;
 /// Top of the first adjust row and the distance between rows.
 const SIZE_Y: i32 = 150;
 const ROW_PITCH: i32 = 100;
@@ -28,19 +26,12 @@ pub struct SettingsView {
 enum Row {
     Size,
     Spacing,
-    Light,
-    Warmth,
     Sleep,
 }
 
-/// The adjust rows shown, top to bottom (no warmth row without a warm/cold mixer).
-fn rows(ctx: &Ctx) -> Vec<Row> {
-    let mut v = vec![Row::Size, Row::Spacing, Row::Light];
-    if ctx.hw.has_warmth() {
-        v.push(Row::Warmth);
-    }
-    v.push(Row::Sleep);
-    v
+/// The adjust rows shown, top to bottom.
+fn rows() -> [Row; 3] {
+    [Row::Size, Row::Spacing, Row::Sleep]
 }
 
 fn row_y(i: usize) -> i32 {
@@ -48,13 +39,13 @@ fn row_y(i: usize) -> i32 {
 }
 
 /// Top of the font list: below the adjust rows.
-fn list_y(ctx: &Ctx) -> i32 {
-    row_y(rows(ctx).len()) - ROW_PITCH + CTRL_H + 60
+fn list_y() -> i32 {
+    row_y(rows().len()) - ROW_PITCH + CTRL_H + 60
 }
 
 /// Rows per page shrink as adjust rows are added; the touch targets keep their size.
 fn rows_per_page(ctx: &Ctx) -> usize {
-    ((ctx.h() - FOOTER_H - list_y(ctx)) / ROW_H).max(1) as usize
+    ((ctx.h() - FOOTER_H - list_y()) / ROW_H).max(1) as usize
 }
 
 fn minus_rect(y: i32) -> (i32, i32, i32, i32) {
@@ -63,18 +54,6 @@ fn minus_rect(y: i32) -> (i32, i32, i32, i32) {
 
 fn plus_rect(y: i32) -> (i32, i32, i32, i32) {
     (PLUS_X, y, CTRL_W, CTRL_H)
-}
-
-/// Outlined button with a minus or plus drawn from rectangles.
-fn sign_button(ctx: &mut Ctx, r: (i32, i32, i32, i32), plus: bool) {
-    let (x, y, w, h) = r;
-    ctx.canvas.fill_rect(x, y, w, h, WHITE);
-    ctx.canvas.rect_outline(x, y, w, h, 4, BLACK);
-    let (cx, cy) = (x + w / 2, y + h / 2);
-    ctx.canvas.fill_rect(cx - 30, cy - 4, 60, 8, BLACK);
-    if plus {
-        ctx.canvas.fill_rect(cx - 4, cy - 30, 8, 60, BLACK);
-    }
 }
 
 impl SettingsView {
@@ -89,10 +68,10 @@ impl SettingsView {
     fn adjust_row(&self, ctx: &mut Ctx, y: i32, label: &str, value: &str) {
         let base = y + CTRL_H / 2 + 12;
         ctx.text(Face::Regular, 36.0, MARGIN as f32, base, label);
-        sign_button(ctx, minus_rect(y), false);
+        ctx.sign_button(minus_rect(y), false);
         let vx = MINUS_X + CTRL_W;
         ctx.text_centered(Face::Bold, 40.0, vx, PLUS_X - vx, base + 2, value);
-        sign_button(ctx, plus_rect(y), true);
+        ctx.sign_button(plus_rect(y), true);
     }
 
     fn render(&self, ctx: &mut Ctx) {
@@ -100,20 +79,18 @@ impl SettingsView {
         let (w, h) = (ctx.w(), ctx.h());
         let base = EXIT_Y + EXIT_H / 2 + (ctx.fonts.ascent(Face::Bold, 44.0) * 0.35) as i32;
         ctx.text(Face::Bold, 44.0, MARGIN as f32, base, "Text");
-        ctx.button(exit_rect(w), "Done");
+        ctx.button_right(exit_rect(w), "Done");
         ctx.canvas.hline(MARGIN, HEADER_H - 6, w - 2 * MARGIN, 2, BLACK);
 
-        for (i, row) in rows(ctx).into_iter().enumerate() {
+        for (i, row) in rows().into_iter().enumerate() {
             let (label, value) = match row {
                 Row::Size => ("Size", ctx.settings.size.to_string()),
                 Row::Spacing => ("Spacing", ctx.settings.line_label()),
-                Row::Light => ("Light", ctx.settings.light.to_string()),
-                Row::Warmth => ("Warmth", ctx.settings.warmth.to_string()),
                 Row::Sleep => ("Auto sleep", ctx.settings.auto_sleep_label()),
             };
             self.adjust_row(ctx, row_y(i), label, &value);
         }
-        let list_y = list_y(ctx);
+        let list_y = list_y();
         ctx.canvas.hline(MARGIN, list_y - 38, w - 2 * MARGIN, 2, BLACK);
         ctx.text(Face::Regular, 28.0, MARGIN as f32, list_y - 8, "FONT");
 
@@ -134,19 +111,19 @@ impl SettingsView {
             if name == self.selected {
                 ctx.canvas.fill_rect(bx + 12, by + 12, BOX - 24, BOX - 24, BLACK);
             }
-            ctx.canvas.hline(MARGIN, y + ROW_H - 2, w - 2 * MARGIN, 1, GRAY);
+            ctx.dashed_rule(MARGIN, y + ROW_H - 4, w - 2 * MARGIN);
         }
 
         let np = self.pages(ctx);
         let fb = h - FOOTER_H + FOOTER_H / 2 + 12;
         if self.page > 0 {
-            ctx.text(Face::Regular, 30.0, MARGIN as f32, fb, "< Prev");
+            ctx.text(Face::Regular, 30.0, MARGIN as f32, fb, "\u{2039} Prev");
         }
         if self.page + 1 < np {
-            let tw = ctx.fonts.text_width(Face::Regular, 30.0, "Next >");
-            ctx.text(Face::Regular, 30.0, (w - MARGIN) as f32 - tw, fb, "Next >");
+            let tw = ctx.fonts.text_width(Face::Regular, 30.0, "Next \u{203a}");
+            ctx.text(Face::Regular, 30.0, (w - MARGIN) as f32 - tw, fb, "Next \u{203a}");
         }
-        ctx.text_centered(Face::Regular, 30.0, 0, w, fb, &format!("page {} of {}", self.page + 1, np));
+        ctx.text_centered(Face::Regular, 30.0, 0, w, fb, &format!("{} of {}", self.page + 1, np));
     }
 
     fn redraw_page(&self, ctx: &mut Ctx) {
@@ -154,19 +131,11 @@ impl SettingsView {
         ctx.present_all(Refresh::Page);
     }
 
-    /// Step one setting; frontlight changes reach the hardware immediately.
+    /// Step one setting.
     fn adjust(&self, ctx: &mut Ctx, row: Row, up: bool) {
         match row {
             Row::Size => ctx.settings.change_size(up),
             Row::Spacing => ctx.settings.change_line(up),
-            Row::Light => {
-                ctx.settings.change_light(up);
-                ctx.hw.set_brightness(ctx.settings.light);
-            }
-            Row::Warmth => {
-                ctx.settings.change_warmth(up);
-                ctx.hw.set_warmth(ctx.settings.warmth);
-            }
             Row::Sleep => ctx.settings.change_auto_sleep(up),
         }
     }
@@ -232,7 +201,7 @@ impl View for SettingsView {
                     return self.done(ctx);
                 }
                 let mut changed = true;
-                let pressed = rows(ctx).into_iter().enumerate().find_map(|(i, row)| {
+                let pressed = rows().into_iter().enumerate().find_map(|(i, row)| {
                     if hit(minus_rect(row_y(i)), x, y) {
                         Some((row, false))
                     } else if hit(plus_rect(row_y(i)), x, y) {
@@ -244,14 +213,14 @@ impl View for SettingsView {
                 if let Some((row, up)) = pressed {
                     self.adjust(ctx, row, up);
                 } else if y >= ctx.h() - FOOTER_H {
-                    if x < ctx.w() / 3 {
+                    if x < ctx.w() / 2 {
                         self.prev(ctx);
                     } else {
                         self.next(ctx);
                     }
                     changed = false;
-                } else if y >= list_y(ctx) {
-                    let (per, top) = (rows_per_page(ctx), list_y(ctx));
+                } else if y >= list_y() {
+                    let (per, top) = (rows_per_page(ctx), list_y());
                     let i = self.page * per + ((y - top) / ROW_H) as usize;
                     match ctx.fonts.catalog().get(i).map(|s| s.name.clone()) {
                         Some(name) if (y - top) / ROW_H < per as i32 => {

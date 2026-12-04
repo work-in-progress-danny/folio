@@ -1,21 +1,32 @@
 //! Start screen: the list of books.
 
-use crate::display::{Rect, Refresh};
+use crate::display::Refresh;
 use crate::gfx::Face;
 use crate::input::Event;
 use crate::library::{self, Entry};
+use crate::menu::{self, Hit, Kind};
 use crate::ui::*;
 use std::path::PathBuf;
 
+/// Page margin of the library screen (narrower than the shared `MARGIN`).
+const MARGIN: i32 = menu::LIBRARY_MARGIN;
 const HEADER_H: i32 = 140;
 const FOOTER_H: i32 = 100;
 const ROW_H: i32 = 150;
 const LABEL_H: i32 = 56;
-/// Width of the status area in the header, right-aligned just left of the "Aa" button.
-const STATUS_W: i32 = 190;
+/// The "continue reading" card: its box, and the box plus the space below it.
+const CARD_BOX_H: i32 = 296;
+const CARD_H: i32 = 320;
+const CARD_PAD: i32 = 30;
+const PCT_PX: f32 = 30.0;
+/// Books shown under "RECENT" (after the card).
+const RECENT_MAX: usize = 2;
+const RECENT_LABEL: &str = "RECENT";
+const ALL_LABEL: &str = "ALL BOOKS  \u{b7}  A\u{2013}Z BY AUTHOR";
 
 enum Item {
     Label(&'static str),
+    Card(usize),
     Book(usize),
 }
 
@@ -30,6 +41,8 @@ pub struct LibraryView {
     hits: Vec<(i32, i32, usize)>,
     /// Status line as last drawn in the header.
     shown: Option<Status>,
+    /// The menu panel is open.
+    menu: bool,
 }
 
 fn show_scanning(ctx: &mut Ctx, new: usize) {
@@ -61,33 +74,41 @@ impl LibraryView {
     }
 
     fn from_books(ctx: &Ctx, books: Vec<Entry>) -> LibraryView {
+        // In progress: saved state and not finished, newest first.
         let mut recent: Vec<(u64, usize)> = Vec::new();
         let mut rest: Vec<usize> = Vec::new();
         for (i, b) in books.iter().enumerate() {
             match ctx.state.get(&b.path) {
-                Some(s) => recent.push((s.opened, i)),
-                None => rest.push(i),
+                Some(s) if s.percent != Some(100) => recent.push((s.opened, i)),
+                _ => rest.push(i),
             }
         }
         recent.sort_by(|a, b| b.0.cmp(&a.0));
+        let recent: Vec<usize> = recent.into_iter().map(|r| r.1).collect();
+        let split = recent.len().min(1 + RECENT_MAX);
+        rest.extend_from_slice(&recent[split..]);
         rest.sort_by_key(|&i| {
             let b = &books[i];
             (b.author.is_empty(), b.author.to_lowercase(), b.display_title().to_lowercase())
         });
         let mut items = Vec::new();
-        if !recent.is_empty() {
-            items.push(Item::Label("Continue reading"));
-            items.extend(recent.iter().map(|r| Item::Book(r.1)));
-            if !rest.is_empty() {
-                items.push(Item::Label("All books"));
+        if let Some(&first) = recent.first() {
+            items.push(Item::Card(first));
+            if split > 1 {
+                items.push(Item::Label(RECENT_LABEL));
+                items.extend(recent[1..split].iter().map(|&i| Item::Book(i)));
             }
         }
-        items.extend(rest.into_iter().map(Item::Book));
+        if !rest.is_empty() {
+            items.push(Item::Label(ALL_LABEL));
+            items.extend(rest.into_iter().map(Item::Book));
+        }
 
         // Paginate by heights; a label never ends a page.
         let avail = ctx.h() - HEADER_H - FOOTER_H;
         let height = |it: &Item| match it {
             Item::Label(_) => LABEL_H,
+            Item::Card(_) => CARD_H,
             Item::Book(_) => ROW_H,
         };
         let mut pages = Vec::new();
@@ -102,23 +123,62 @@ impl LibraryView {
             used += height(it);
         }
         pages.push((start, items.len()));
-        LibraryView { books, items, pages, page: 0, turns: 0, hits: Vec::new(), shown: None }
+        LibraryView { books, items, pages, page: 0, turns: 0, hits: Vec::new(), shown: None, menu: false }
+    }
+
+    /// Text at the right end of a book's title line: percent, "Finished" or nothing.
+    fn right_text(ctx: &Ctx, e: &Entry) -> Option<String> {
+        match ctx.state.get(&e.path)?.percent {
+            Some(100) => Some("Finished".to_string()),
+            Some(p) => Some(format!("{p}%")),
+            None => None,
+        }
+    }
+
+    fn draw_card(&self, ctx: &mut Ctx, y: i32, e: &Entry) {
+        let w = ctx.w();
+        let y = y + 10;
+        let x = MARGIN + CARD_PAD;
+        let inner = (w - 2 * MARGIN - 2 * CARD_PAD) as f32;
+        ctx.canvas.rect_outline(MARGIN, y, w - 2 * MARGIN, CARD_BOX_H, 3, BLACK);
+        ctx.text(Face::Regular, 28.0, x as f32, y + 56, "CONTINUE READING");
+        let title = ctx.truncate(Face::Bold, 44.0, &e.display_title(), inner);
+        ctx.text(Face::Bold, 44.0, x as f32, y + 138, &title);
+        if !e.author.is_empty() {
+            let author = ctx.truncate(Face::Regular, 32.0, &e.author, inner);
+            ctx.text(Face::Regular, 32.0, x as f32, y + 186, &author);
+        }
+        if let Some(p) = ctx.state.get(&e.path).and_then(|s| s.percent) {
+            let pct = format!("{p}%");
+            let pw = ctx.fonts.text_width(Face::Regular, 32.0, &pct).ceil() as i32;
+            let bar_w = (inner as i32) - pw - 24;
+            let by = y + 226;
+            ctx.progress_bar(x, by, bar_w, 30, p as u32);
+            ctx.text(Face::Regular, 32.0, (x + bar_w + 24) as f32, by + 25, &pct);
+        }
     }
 
     fn render(&mut self, ctx: &mut Ctx) {
         ctx.clear();
-        let (w, h) = (ctx.w(), ctx.h());
-        let base = EXIT_Y + EXIT_H / 2 + (ctx.fonts.ascent(Face::Bold, 44.0) * 0.35) as i32;
-        ctx.text(Face::Bold, 44.0, MARGIN as f32, base, "Library");
-        let er = exit_rect(w);
-        let label = ctx.exit_label();
-        ctx.button(er, label);
-        ctx.button(aa_rect(w, EXIT_Y, EXIT_H), "Aa");
-        ctx.button(usb_rect(w, EXIT_Y, EXIT_H), "USB");
+        let w = ctx.w();
         let st = ctx.status();
-        self.draw_status(ctx, st);
-        ctx.canvas.hline(MARGIN, HEADER_H - 6, w - 2 * MARGIN, 2, BLACK);
+        if !self.menu {
+            let base = EXIT_Y + EXIT_H / 2 + (ctx.fonts.ascent(Face::Bold, 44.0) * 0.35) as i32;
+            ctx.text(Face::Bold, 44.0, MARGIN as f32, base, "Library");
+            ctx.icon_button(menu::icon_rect(w), Icon::Menu);
+            menu::draw_status(ctx, Kind::Library, &st);
+            ctx.canvas.hline(MARGIN, HEADER_H - 6, w - 2 * MARGIN, 2, BLACK);
+        }
+        self.draw_body(ctx);
+        // The panel is drawn last so it covers the top of the list.
+        if self.menu {
+            menu::draw(ctx, Kind::Library, "", "", "", &st);
+        }
+        self.shown = Some(st);
+    }
 
+    fn draw_body(&mut self, ctx: &mut Ctx) {
+        let (w, h) = (ctx.w(), ctx.h());
         self.hits.clear();
         let max_w = (w - 2 * MARGIN) as f32;
         let mut y = HEADER_H;
@@ -129,18 +189,30 @@ impl LibraryView {
         for it in &self.items[a..b] {
             match it {
                 Item::Label(s) => {
-                    ctx.text(Face::Regular, 28.0, MARGIN as f32, y + 38, &s.to_uppercase());
+                    ctx.text(Face::Regular, 28.0, MARGIN as f32, y + 38, s);
                     y += LABEL_H;
+                }
+                Item::Card(i) => {
+                    let e = self.books[*i].clone();
+                    self.draw_card(ctx, y, &e);
+                    self.hits.push((y, y + CARD_H, *i));
+                    y += CARD_H;
                 }
                 Item::Book(i) => {
                     let e = &self.books[*i];
-                    let title = ctx.truncate(Face::Bold, 38.0, &e.display_title(), max_w);
+                    let right = Self::right_text(ctx, e);
+                    let rw = right.as_ref().map_or(0.0, |r| ctx.fonts.text_width(Face::Regular, PCT_PX, r));
+                    let title_w = if right.is_some() { max_w - rw - 30.0 } else { max_w };
+                    let title = ctx.truncate(Face::Bold, 38.0, &e.display_title(), title_w);
                     ctx.text(Face::Bold, 38.0, MARGIN as f32, y + 64, &title);
+                    if let Some(r) = &right {
+                        ctx.text(Face::Regular, PCT_PX, (w - MARGIN) as f32 - rw, y + 64, r);
+                    }
                     if !e.author.is_empty() {
                         let author = ctx.truncate(Face::Regular, 30.0, &e.author, max_w);
                         ctx.text(Face::Regular, 30.0, MARGIN as f32, y + 112, &author);
                     }
-                    ctx.canvas.hline(MARGIN, y + ROW_H - 2, w - 2 * MARGIN, 1, GRAY);
+                    ctx.dashed_rule(MARGIN, y + ROW_H - 4, w - 2 * MARGIN);
                     self.hits.push((y, y + ROW_H, *i));
                     y += ROW_H;
                 }
@@ -152,32 +224,13 @@ impl LibraryView {
         let base = fy + FOOTER_H / 2 + 12;
         let n = self.pages.len();
         if self.page > 0 {
-            ctx.text(Face::Regular, 30.0, MARGIN as f32, base, "< Prev");
+            ctx.text(Face::Regular, 30.0, MARGIN as f32, base, "\u{2039} Prev");
         }
         if self.page + 1 < n {
-            let tw = ctx.fonts.text_width(Face::Regular, 30.0, "Next >");
-            ctx.text(Face::Regular, 30.0, w as f32 - MARGIN as f32 - tw, base, "Next >");
+            let tw = ctx.fonts.text_width(Face::Regular, 30.0, "Next \u{203a}");
+            ctx.text(Face::Regular, 30.0, w as f32 - MARGIN as f32 - tw, base, "Next \u{203a}");
         }
-        ctx.text_centered(Face::Regular, 30.0, 0, w, base, &format!("page {} of {}", self.page + 1, n));
-    }
-
-    fn header_base(ctx: &Ctx) -> i32 {
-        EXIT_Y + EXIT_H / 2 + (ctx.fonts.ascent(Face::Bold, 44.0) * 0.35) as i32
-    }
-
-    /// Area of the header holding the status line.
-    fn status_area(ctx: &Ctx) -> Rect {
-        let right = usb_rect(ctx.w(), EXIT_Y, EXIT_H).0 - 20;
-        let top = Self::header_base(ctx) - 36;
-        Rect { x: (right - STATUS_W) as u32, y: top as u32, w: STATUS_W as u32, h: 52 }
-    }
-
-    /// Draw the status right-aligned in its area (does not clear or present).
-    fn draw_status(&mut self, ctx: &mut Ctx, st: Status) {
-        let a = Self::status_area(ctx);
-        let x = a.x as i32 + a.w as i32 - ctx.status_width(&st);
-        ctx.draw_status(&st, x, Self::header_base(ctx));
-        self.shown = Some(st);
+        ctx.text_centered(Face::Regular, 30.0, 0, w, base, &format!("{} of {}", self.page + 1, n));
     }
 
     fn turn_to(&mut self, ctx: &mut Ctx, page: usize) {
@@ -188,6 +241,18 @@ impl LibraryView {
         self.turns += 1;
         self.render(ctx);
         ctx.present_all(if self.turns % FULL_EVERY == 0 { Refresh::Full } else { Refresh::Page });
+    }
+
+    fn set_menu(&mut self, ctx: &mut Ctx, on: bool) {
+        self.menu = on;
+        self.render(ctx);
+        let r = menu::Layout::new(ctx, Kind::Library).rect(ctx.w());
+        ctx.present(r, Refresh::Page);
+    }
+
+    fn adjust(&mut self, ctx: &mut Ctx, warmth: bool, up: bool) -> Action {
+        menu::adjust(ctx, Kind::Library, warmth, up);
+        Action::None
     }
 
     fn next(&mut self, ctx: &mut Ctx) {
@@ -203,6 +268,7 @@ impl LibraryView {
 
 impl View for LibraryView {
     fn enter(&mut self, ctx: &mut Ctx) {
+        self.menu = false;
         self.render(ctx);
         ctx.present_all(Refresh::Full);
     }
@@ -212,9 +278,8 @@ impl View for LibraryView {
         if self.shown.as_ref() == Some(&st) {
             return false;
         }
-        let a = Self::status_area(ctx);
-        ctx.canvas.fill_rect(a.x as i32, a.y as i32, a.w as i32, a.h as i32, WHITE);
-        self.draw_status(ctx, st);
+        let a = menu::draw_status(ctx, Kind::Library, &st);
+        self.shown = Some(st);
         ctx.present(a, Refresh::Page);
         true
     }
@@ -223,6 +288,10 @@ impl View for LibraryView {
         match ev {
             Event::Quit => Action::Exit,
             Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
+            Event::SwipeLeft | Event::SwipeUp | Event::SwipeRight | Event::SwipeDown if self.menu => {
+                self.set_menu(ctx, false);
+                Action::None
+            }
             Event::SwipeLeft | Event::SwipeUp => {
                 self.next(ctx);
                 Action::None
@@ -235,17 +304,29 @@ impl View for LibraryView {
                 if DEBUG_TAPS {
                     ctx.debug_tap(x, y);
                 }
-                if hit(exit_rect(ctx.w()), x, y) {
-                    return Action::Exit;
+                if self.menu {
+                    let lay = menu::Layout::new(ctx, Kind::Library);
+                    return match menu::hit_test(&lay, ctx.w(), x, y) {
+                        Hit::LightDown => self.adjust(ctx, false, false),
+                        Hit::LightUp => self.adjust(ctx, false, true),
+                        Hit::WarmDown => self.adjust(ctx, true, false),
+                        Hit::WarmUp => self.adjust(ctx, true, true),
+                        Hit::Button(0) => Action::OpenSettings,
+                        Hit::Button(1) => Action::OpenUsb,
+                        Hit::Button(_) => Action::Exit,
+                        Hit::Close | Hit::Outside => {
+                            self.set_menu(ctx, false);
+                            Action::None
+                        }
+                        Hit::Inside => Action::None,
+                    };
                 }
-                if hit(aa_rect(ctx.w(), EXIT_Y, EXIT_H), x, y) {
-                    return Action::OpenSettings;
-                }
-                if hit(usb_rect(ctx.w(), EXIT_Y, EXIT_H), x, y) {
-                    return Action::OpenUsb;
+                if hit(menu::icon_rect(ctx.w()), x, y) {
+                    self.set_menu(ctx, true);
+                    return Action::None;
                 }
                 if y >= ctx.h() - FOOTER_H {
-                    if x < ctx.w() / 3 {
+                    if x < ctx.w() / 2 {
                         self.prev(ctx);
                     } else {
                         self.next(ctx);

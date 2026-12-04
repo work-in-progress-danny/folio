@@ -10,7 +10,6 @@ use std::path::PathBuf;
 
 pub const BLACK: u8 = 0;
 pub const WHITE: u8 = 255;
-pub const GRAY: u8 = 150;
 
 /// Calibration aid: draw a small black square at each tap (Fast refresh).
 pub const DEBUG_TAPS: bool = false;
@@ -23,11 +22,43 @@ pub const EXIT_H: i32 = 100;
 pub const EXIT_Y: i32 = 15;
 pub const MARGIN: i32 = 80;
 
+/// Button label size: starts here and shrinks in 2px steps to the floor to fit.
+const BUTTON_PX: f32 = 40.0;
+const BUTTON_MIN_PX: f32 = 28.0;
+/// Button box: outline thickness and padding around the label.
+const BOX_LINE: i32 = 3;
+const BOX_PAD_H: i32 = 18;
+const BOX_PAD_V: i32 = 10;
+/// Edge of the square holding a drawn icon (about the cap height of 40px text).
+const ICON: i32 = 28;
+/// Drawn minus / plus sign: width and stroke.
+const SIGN_W: i32 = 24;
+const SIGN_STROKE: i32 = 4;
+const LEVEL_CELLS: i32 = 10;
+const LEVEL_W: i32 = 18;
+const LEVEL_H: i32 = 36;
+const LEVEL_GAP: i32 = 8;
+/// Width of a level bar.
+pub const LEVEL_BAR_W: i32 = LEVEL_CELLS * LEVEL_W + (LEVEL_CELLS - 1) * LEVEL_GAP;
+pub const LEVEL_BAR_H: i32 = LEVEL_H;
+/// Hit boxes of the - / + controls.
+pub const CTRL_W: i32 = 130;
+pub const CTRL_H: i32 = 84;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Menu,
+    Close,
+    Minus,
+    Plus,
+}
+
 pub struct Ctx<'a> {
     pub display: &'a mut dyn Display,
     pub canvas: Canvas,
     pub fonts: Fonts,
     pub state: State,
+    pub covers: crate::covers::Covers,
     pub settings: Settings,
     pub root: PathBuf,
     pub state_dir: PathBuf,
@@ -36,7 +67,7 @@ pub struct Ctx<'a> {
     pub boot: bool,
 }
 
-/// What the status line shows: "HH:MM \u{b7} NN%" plus a charging marker.
+/// What the status line shows: "HH:MM \u{b7} NN%", with a charging marker before the percentage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
     pub text: String,
@@ -44,8 +75,9 @@ pub struct Status {
 }
 
 pub const STATUS_PX: f32 = 28.0;
-const BOLT_W: i32 = 16;
-const BOLT_GAP: i32 = 10;
+/// Charging marker: Greek koppa.
+const BOLT: &str = "\u{3df}";
+const BOLT_GAP: i32 = 6;
 
 impl Ctx<'_> {
     /// Label of the button that quits Folio (and so starts Kobo's own software).
@@ -91,13 +123,136 @@ impl Ctx<'_> {
         self.text(face, px, x as f32 + (w as f32 - tw) / 2.0, baseline, s);
     }
 
-    /// Outlined button with a centred label.
-    pub fn button(&mut self, (x, y, w, h): (i32, i32, i32, i32), label: &str) {
+    /// Descent used for button boxes: a fixed fraction of the size, so box heights never depend
+    /// on a label's glyphs.
+    fn descent(px: f32) -> f32 {
+        px * 0.25
+    }
+
+    /// Height of every button box: set by the 40px text size only.
+    fn box_h(&self) -> i32 {
+        (self.fonts.ascent(Face::Regular, BUTTON_PX) + Self::descent(BUTTON_PX)).round() as i32 + 2 * BOX_PAD_V
+    }
+
+    /// Outline box of `bw` x `box_h()` centred in the rect (or flush right); returns its
+    /// (x, y, w, h) after clearing the whole rect.
+    fn draw_box(&mut self, (x, y, w, h): (i32, i32, i32, i32), bw: i32, flush_right: bool) -> (i32, i32, i32, i32) {
         self.canvas.fill_rect(x, y, w, h, WHITE);
-        self.canvas.rect_outline(x, y, w, h, 4, BLACK);
-        let px = 40.0;
-        let base = y + h / 2 + (self.fonts.ascent(Face::Regular, px) * 0.35) as i32;
-        self.text_centered(Face::Regular, px, x, w, base, label);
+        let bh = self.box_h();
+        let bx = if flush_right { x + w - bw } else { x + (w - bw) / 2 };
+        let by = y + (h - bh) / 2;
+        self.canvas.rect_outline(bx, by, bw, bh, BOX_LINE, BLACK);
+        (bx, by, bw, bh)
+    }
+
+    /// Boxed button: the label in a thin outline that hugs it. The text shrinks (40px down to
+    /// 28px) until the box fits the rect; the box height depends only on the 40px metrics.
+    pub fn button(&mut self, r: (i32, i32, i32, i32), label: &str) {
+        self.draw_button(r, label, false);
+    }
+
+    /// Like `button`, with the box flush with the right edge of the rect (header buttons).
+    pub fn button_right(&mut self, r: (i32, i32, i32, i32), label: &str) {
+        self.draw_button(r, label, true);
+    }
+
+    fn draw_button(&mut self, r: (i32, i32, i32, i32), label: &str, flush_right: bool) {
+        let mut px = BUTTON_PX;
+        while px > BUTTON_MIN_PX && self.fonts.text_width(Face::Regular, px, label) + (2 * BOX_PAD_H) as f32 > (r.2 - 8) as f32 {
+            px -= 2.0;
+        }
+        let tw = self.fonts.text_width(Face::Regular, px, label);
+        let bw = (tw.ceil() as i32 + 2 * BOX_PAD_H).min(r.2);
+        let (bx, by, bw, bh) = self.draw_box(r, bw, flush_right);
+        let base = by + bh / 2 + ((self.fonts.ascent(Face::Regular, px) - Self::descent(px)) / 2.0).round() as i32;
+        self.text_centered(Face::Regular, px, bx, bw, base, label);
+    }
+
+    /// Minus or plus button with the sign drawn from rectangles (same size and stroke for both).
+    pub fn sign_button(&mut self, r: (i32, i32, i32, i32), plus: bool) {
+        self.draw_icon_button(r, if plus { Icon::Plus } else { Icon::Minus }, false);
+    }
+
+    /// Width of the box `icon_button` draws for the header icons.
+    pub fn icon_button_width(&self) -> f32 {
+        (ICON + 2 * BOX_PAD_H) as f32
+    }
+
+    /// Boxed button whose icon is drawn from rectangles, so it looks the same with every font.
+    /// Drawn flush with the right edge of the rect.
+    pub fn icon_button(&mut self, r: (i32, i32, i32, i32), icon: Icon) {
+        self.draw_icon_button(r, icon, true);
+    }
+
+    fn draw_icon_button(&mut self, r: (i32, i32, i32, i32), icon: Icon, flush_right: bool) {
+        let iw = match icon {
+            Icon::Menu | Icon::Close => ICON,
+            Icon::Minus | Icon::Plus => SIGN_W,
+        };
+        let (bx, by, bw, bh) = self.draw_box(r, iw + 2 * BOX_PAD_H, flush_right);
+        let ix = bx + (bw - iw) / 2;
+        let iy = by + (bh - ICON) / 2;
+        match icon {
+            Icon::Menu => {
+                for k in 0..3 {
+                    self.canvas.fill_rect(ix, iy + 2 + k * 11, ICON, 5, BLACK);
+                }
+            }
+            Icon::Minus | Icon::Plus => {
+                let cy = iy + ICON / 2;
+                self.canvas.fill_rect(ix, cy - SIGN_STROKE / 2, SIGN_W, SIGN_STROKE, BLACK);
+                if icon == Icon::Plus {
+                    self.canvas.fill_rect(ix + (SIGN_W - SIGN_STROKE) / 2, cy - SIGN_W / 2, SIGN_STROKE, SIGN_W, BLACK);
+                }
+            }
+            Icon::Close => {
+                // Two diagonals with a 5px square pen.
+                let n = ICON - 6;
+                for t in 0..=n {
+                    for (px_, py_) in [(ix + 1 + t, iy + 1 + t), (ix + 1 + t, iy + 1 + n - t)] {
+                        self.canvas.fill_rect(px_, py_, 5, 5, BLACK);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 10-cell level bar (filled cells solid, empty cells outlined); `level` is 0..=10.
+    pub fn level_bar(&mut self, x: i32, y: i32, level: u32) {
+        for i in 0..LEVEL_CELLS {
+            let cx = x + i * (LEVEL_W + LEVEL_GAP);
+            if (i as u32) < level {
+                self.canvas.fill_rect(cx, y, LEVEL_W, LEVEL_H, BLACK);
+            } else {
+                self.canvas.rect_outline(cx, y, LEVEL_W, LEVEL_H, 3, BLACK);
+            }
+        }
+    }
+
+    /// Progress strip: the done part solid black, the rest a regular pattern of small dots.
+    pub fn progress_bar(&mut self, x: i32, y: i32, w: i32, h: i32, percent: u32) {
+        let done = (w as i64 * percent.min(100) as i64 / 100) as i32;
+        self.canvas.fill_rect(x, y, done, h, BLACK);
+        let mut gy = y + 2;
+        while gy + 4 <= y + h {
+            let mut gx = x + 4;
+            while gx + 4 <= x + w {
+                if gx >= x + done {
+                    self.canvas.fill_rect(gx, gy, 4, 4, BLACK);
+                }
+                gx += 12;
+            }
+            gy += 12;
+        }
+    }
+
+    /// Dashed horizontal rule: 2px thick, 12px dashes with 8px gaps.
+    pub fn dashed_rule(&mut self, x: i32, y: i32, len: i32) {
+        let mut dx = 0;
+        while dx < len {
+            self.canvas.fill_rect(x + dx, y, 12.min(len - dx), 2, BLACK);
+            dx += 20;
+        }
     }
 
     /// Cut `s` with an ellipsis so it fits in `max_w` pixels.
@@ -138,23 +293,24 @@ impl Ctx<'_> {
     pub fn status_width(&self, st: &Status) -> i32 {
         let w = self.fonts.text_width(Face::Regular, STATUS_PX, &st.text).ceil() as i32;
         if st.charging {
-            w + BOLT_GAP + BOLT_W
+            w + BOLT_GAP + self.fonts.text_width(Face::Regular, STATUS_PX, BOLT).ceil() as i32
         } else {
             w
         }
     }
 
-    /// Draw the status line with its left edge at `x`: text, then a small lightning bolt
-    /// made of three rectangles when charging.
+    /// Draw the status line with its left edge at `x`. When charging, a koppa (a bolt-shaped
+    /// glyph, taken from the built-in font when the active family lacks it) goes just before
+    /// the battery percentage, the last word of the text.
     pub fn draw_status(&mut self, st: &Status, x: i32, baseline: i32) {
-        let tw = self.text(Face::Regular, STATUS_PX, x as f32, baseline, &st.text).ceil() as i32;
-        if st.charging {
-            let bx = x + tw + BOLT_GAP;
-            let top = baseline - 24;
-            self.canvas.fill_rect(bx + 7, top, 9, 10, BLACK);
-            self.canvas.fill_rect(bx + 2, top + 10, 14, 5, BLACK);
-            self.canvas.fill_rect(bx, top + 15, 9, 10, BLACK);
+        if !st.charging {
+            self.text(Face::Regular, STATUS_PX, x as f32, baseline, &st.text);
+            return;
         }
+        let (head, pct) = st.text.split_at(st.text.rfind(' ').map_or(0, |i| i + 1));
+        let mut cx = x as f32 + self.text(Face::Regular, STATUS_PX, x as f32, baseline, head);
+        cx += self.text(Face::Regular, STATUS_PX, cx, baseline, BOLT) + BOLT_GAP as f32;
+        self.text(Face::Regular, STATUS_PX, cx, baseline, pct);
     }
 
     /// Small black square at a tap (calibration).
@@ -184,6 +340,9 @@ pub enum Action {
     CloseSettings,
     /// Show the table of contents; the current view is kept and resumed afterwards.
     OpenContents(crate::contents_view::ContentsView),
+    /// Show the cover picker over the reader; the reader is kept and resumed afterwards.
+    OpenCover(crate::cover_view::CoverView),
+    CloseCover,
     /// Close the contents; `Some(i)` jumps to entry `i` in the view underneath.
     CloseContents(Option<usize>),
     /// USB flow (handled centrally in `App`): open the prompt, start the transfer, leave
@@ -193,6 +352,18 @@ pub enum Action {
     UsbDismiss,
     UsbDisconnect,
     UsbRetry,
+}
+
+/// What the sleep screen shows about the open book.
+pub struct SleepInfo {
+    pub title: String,
+    pub author: String,
+    /// Seed of the generated ASCII-art cover (see `ascii_cover::seed`).
+    pub seed: u64,
+    /// The book's chosen style; None = the style its seed picks.
+    pub style: Option<crate::ascii_cover::Style>,
+    /// Variation of the chosen cover (0 = the automatic picture).
+    pub variation: u32,
 }
 
 pub trait View {
@@ -206,8 +377,8 @@ pub trait View {
     }
     /// About to sleep: persist anything that must survive.
     fn on_sleep(&mut self, _ctx: &mut Ctx) {}
-    /// (title, author) of the book this view shows, for the sleep screen.
-    fn sleep_info(&self) -> Option<(String, String)> {
+    /// Title, author and cover choice of the book this view shows, for the sleep screen.
+    fn sleep_info(&mut self) -> Option<SleepInfo> {
         None
     }
     /// Draw the current state again after waking (Full refresh).
@@ -222,16 +393,4 @@ pub trait View {
     fn goto(&mut self, ctx: &mut Ctx, _entry: usize) {
         self.resume(ctx);
     }
-}
-
-/// Geometry of the "Aa" button: just left of the Exit button of `y`/`h`.
-pub fn aa_rect(w: i32, y: i32, h: i32) -> (i32, i32, i32, i32) {
-    (w - MARGIN - EXIT_W - 20 - AA_W, y, AA_W, h)
-}
-
-pub const AA_W: i32 = 140;
-
-/// Geometry of the "USB" button: just left of the "Aa" button.
-pub fn usb_rect(w: i32, y: i32, h: i32) -> (i32, i32, i32, i32) {
-    (aa_rect(w, y, h).0 - 20 - AA_W, y, AA_W, h)
 }
