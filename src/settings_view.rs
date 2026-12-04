@@ -6,15 +6,15 @@ use crate::input::Event;
 use crate::ui::*;
 
 const HEADER_H: i32 = 134;
-const CTRL_H: i32 = 150;
-const CTRL_W: i32 = 200;
+const CTRL_H: i32 = 84;
+const CTRL_W: i32 = 130;
 /// Top of the first adjust row and the distance between rows.
 const SIZE_Y: i32 = 150;
-const ROW_PITCH: i32 = 170;
+const ROW_PITCH: i32 = 100;
 const ROW_H: i32 = 136;
 const FOOTER_H: i32 = 100;
-const MINUS_X: i32 = 300;
-const PLUS_X: i32 = 760;
+const MINUS_X: i32 = 420;
+const PLUS_X: i32 = 862;
 const BOX: i32 = 56;
 const SAMPLE: &str = "The quick brown fox \u{2014} 0123";
 
@@ -49,7 +49,7 @@ fn row_y(i: usize) -> i32 {
 
 /// Top of the font list: below the adjust rows.
 fn list_y(ctx: &Ctx) -> i32 {
-    row_y(rows(ctx).len()) - ROW_PITCH + CTRL_H + 50
+    row_y(rows(ctx).len()) - ROW_PITCH + CTRL_H + 60
 }
 
 /// Rows per page shrink as adjust rows are added; the touch targets keep their size.
@@ -91,7 +91,7 @@ impl SettingsView {
         ctx.text(Face::Regular, 36.0, MARGIN as f32, base, label);
         sign_button(ctx, minus_rect(y), false);
         let vx = MINUS_X + CTRL_W;
-        ctx.text_centered(Face::Bold, 48.0, vx, PLUS_X - vx, base + 4, value);
+        ctx.text_centered(Face::Bold, 40.0, vx, PLUS_X - vx, base + 2, value);
         sign_button(ctx, plus_rect(y), true);
     }
 
