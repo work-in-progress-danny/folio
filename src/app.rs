@@ -80,6 +80,8 @@ const HEALTHY_INPUTS: u32 = 3;
 /// Exit status that asks the launcher (device/folio.sh) to start Folio again from the files on
 /// the partition.
 pub const EXIT_RELOAD: i32 = 43;
+/// Exit status that asks the launcher to power the device off (slept past `power_off_min`).
+pub const EXIT_POWER_OFF: i32 = 44;
 
 /// True if a file of the running install (next to the executable, in tmpfs on the device)
 /// differs from the copy in `state_dir`, i.e. a new build was copied over USB.
@@ -212,8 +214,10 @@ impl<'a> App<'a> {
                     Intercept::Swallow => continue,
                     Intercept::Sleep => {
                         let info = view.sleep_info().or_else(|| parent.as_ref().and_then(|p| p.sleep_info()));
-                        if power::sleep(&mut self.ctx, &mut *self.input, view.as_mut(), info) {
-                            return 0;
+                        match power::sleep(&mut self.ctx, &mut *self.input, view.as_mut(), info) {
+                            power::SleepEnd::Quit => return 0,
+                            power::SleepEnd::PowerOff => return EXIT_POWER_OFF,
+                            power::SleepEnd::Woke => {}
                         }
                         pm.reset_idle();
                         continue;

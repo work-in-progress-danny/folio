@@ -1,5 +1,7 @@
 //! Host backend: events from a `--script` string such as
 //! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;tick;coverclose;coveropen;next:5` (`next:N` = N next-page taps).
+//! Fake sleep length: the script and `FakeHw` share nothing, so set env `FOLIO_FAKE_SLEEP_SECS`
+//! (seconds added to the fake clock on every suspend) instead of a script token.
 //! `usbplug`, `usbunplug` and `usbeject` change the fake USB state (see `crate::usb`) and then
 //! yield a `Tick`, so the app polls it.
 

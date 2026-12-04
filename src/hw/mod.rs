@@ -28,6 +28,16 @@ pub trait Hw {
     fn suspend(&mut self) -> Result<(), String>;
     /// Local wall-clock time as (hour, minute); `None` if unavailable.
     fn local_time(&mut self) -> Option<(u32, u32)>;
-    /// Wait `ms` milliseconds (the fake implementation only records it).
+    /// One-line battery summary for the log (capacity, status, charge, current, voltage).
+    fn battery_summary(&mut self) -> String;
+    /// Wall-clock seconds since the Unix epoch (keeps counting across suspend).
+    fn now_secs(&mut self) -> u64;
+    /// Arm the RTC wake alarm to fire `secs_from_now` seconds from now, replacing any earlier one.
+    fn set_wake_alarm(&mut self, secs_from_now: u64) -> Result<(), String>;
+    /// Disarm the RTC wake alarm (failures are logged, never fatal).
+    fn clear_wake_alarm(&mut self);
+    /// Wait `ms` milliseconds (the fake implementation only records it). Unused by `power::sleep`
+    /// since failures now back off by counting input ticks.
+    #[allow(dead_code)]
     fn pause(&mut self, ms: u64);
 }

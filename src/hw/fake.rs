@@ -13,6 +13,12 @@ pub struct FakeHw {
     pub suspend_results: VecDeque<Result<(), String>>,
     /// Number of `suspend` calls so far.
     pub suspends: u32,
+    /// Fake clock, seconds. Advanced by `suspend_advance_secs` on every `suspend`.
+    pub now: u64,
+    /// Added to `now` on each `suspend` (host runs: env `FOLIO_FAKE_SLEEP_SECS`).
+    pub suspend_advance_secs: u64,
+    /// Armed wake alarm as an absolute deadline in fake-clock seconds.
+    pub alarm: Option<u64>,
     /// Every call, in order, for tests.
     pub calls: Vec<String>,
 }
@@ -27,6 +33,9 @@ impl FakeHw {
             warmth: 0,
             suspend_results: VecDeque::new(),
             suspends: 0,
+            now: 1_000_000,
+            suspend_advance_secs: 0,
+            alarm: None,
             calls: Vec::new(),
         }
     }
@@ -37,6 +46,9 @@ impl FakeHw {
         if let Ok(v) = std::env::var("FOLIO_FAKE_BATTERY") {
             let charging = v.ends_with('c');
             hw.battery = Battery { percent: v.trim_end_matches('c').parse().ok(), charging };
+        }
+        if let Some(n) = std::env::var("FOLIO_FAKE_SLEEP_SECS").ok().and_then(|v| v.trim().parse().ok()) {
+            hw.suspend_advance_secs = n;
         }
         hw
     }
@@ -68,12 +80,32 @@ impl Hw for FakeHw {
 
     fn suspend(&mut self) -> Result<(), String> {
         self.suspends += 1;
+        self.now += self.suspend_advance_secs;
         self.note("suspend".to_string());
         self.suspend_results.pop_front().unwrap_or(Ok(()))
     }
 
     fn local_time(&mut self) -> Option<(u32, u32)> {
         self.time
+    }
+
+    fn battery_summary(&mut self) -> String {
+        "capacity=87 status=Discharging charge_now=? current_now=? voltage_now=?".to_string()
+    }
+
+    fn now_secs(&mut self) -> u64 {
+        self.now
+    }
+
+    fn set_wake_alarm(&mut self, secs_from_now: u64) -> Result<(), String> {
+        self.alarm = Some(self.now + secs_from_now);
+        self.note(format!("alarm {secs_from_now}"));
+        Ok(())
+    }
+
+    fn clear_wake_alarm(&mut self) {
+        self.alarm = None;
+        self.note("alarm clear".to_string());
     }
 
     fn pause(&mut self, ms: u64) {

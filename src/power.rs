@@ -15,8 +15,10 @@ const WAKE_WINDOW_TICKS: u32 = 2;
 const WAKE_WINDOW_MAX: std::time::Duration = std::time::Duration::from_millis(3000);
 /// Events are discarded for this long after waking.
 const IGNORE_MS: u64 = 500;
-/// Pause before the single retry after a refused suspend.
-const RETRY_MS: u64 = 2000;
+/// After a refused suspend or too many spurious wakes: stay asleep this many ticks (~1 s each).
+const BACKOFF_TICKS: u32 = 30;
+/// The RTC alarm is never armed for less than this many seconds.
+const MIN_ALARM_SECS: u64 = 5;
 /// Minimum ticks (seconds) between status refreshes.
 pub const STATUS_GATE_TICKS: u32 = 60;
 
@@ -158,9 +160,56 @@ fn wait_wake(input: &mut dyn Input) -> Wake {
     }
 }
 
+/// Why `sleep` returned.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SleepEnd {
+    /// A person woke the device (power key or cover-open); view redrawn, light restored.
+    Woke,
+    /// The input ended.
+    Quit,
+    /// Asleep past `power_off_min`; the power-off screen is up and the app should exit.
+    PowerOff,
+}
+
+/// Full-screen message shown just before the launcher powers the device off.
+fn draw_power_off_screen(ctx: &mut Ctx) {
+    ctx.clear();
+    let (w, h) = (ctx.w(), ctx.h());
+    ctx.text_centered(Face::Bold, 56.0, 0, w, h / 2 - 20, "Powered off");
+    ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, "Hold the power button to start");
+}
+
+fn power_off(ctx: &mut Ctx) -> SleepEnd {
+    log!("sleep: power-off deadline reached");
+    // An armed alarm could switch the device straight back on.
+    ctx.hw.clear_wake_alarm();
+    draw_power_off_screen(ctx);
+    ctx.present_all(Refresh::Full);
+    SleepEnd::PowerOff
+}
+
+/// Stay on the sleep screen for `BACKOFF_TICKS` ticks. `Some` = a real wake or Quit ended it early.
+fn backoff(input: &mut dyn Input) -> Option<Wake> {
+    let mut ticks = 0;
+    loop {
+        match input.next_event() {
+            Event::Power | Event::CoverOpened => return Some(Wake::Real),
+            Event::Quit => return Some(Wake::Quit),
+            Event::Tick => {
+                ticks += 1;
+                if ticks >= BACKOFF_TICKS {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Show the sleep screen, switch the light off and suspend until a real wake-up,
-/// then restore the light and redraw `view`. Returns true if the input ended (Quit).
-pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Option<(String, String)>) -> bool {
+/// then restore the light and redraw `view`. Only a real wake, Quit or the power-off
+/// deadline ends it: failures back off on the sleep screen and try again.
+pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Option<(String, String)>) -> SleepEnd {
     log!("sleep: going to sleep");
     view.on_sleep(ctx);
     ctx.settings.save();
@@ -169,55 +218,81 @@ pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Op
     ctx.present_all(Refresh::Full);
     ctx.hw.set_brightness(0);
 
-    let mut retried = false;
+    let summary = ctx.hw.battery_summary();
+    log!("sleep: battery {summary}");
+    let t0 = ctx.hw.now_secs();
+    let deadline = (ctx.settings.power_off_min > 0).then(|| t0 + ctx.settings.power_off_min as u64 * 60);
     let mut bounces = 0;
     loop {
         if ctx.hw.battery().charging {
             // On this hardware suspending while on external power hangs the kernel, so
             // stay on the sleep screen with the light off until the button or cover.
             // If the charger is unplugged meanwhile, fall through to a real suspend.
+            // Never powers off or arms the alarm here.
             match input.next_event() {
                 Event::Power | Event::CoverOpened => {
                     log!("sleep: woken from charging sleep");
                     break;
                 }
-                Event::Quit => return true,
+                Event::Quit => return SleepEnd::Quit,
                 _ => continue,
             }
         }
-        match ctx.hw.suspend() {
+        if let Some(d) = deadline {
+            let now = ctx.hw.now_secs();
+            if now >= d {
+                return power_off(ctx);
+            }
+            if let Err(e) = ctx.hw.set_wake_alarm((d - now).max(MIN_ALARM_SECS)) {
+                log!("sleep: could not arm wake alarm: {e}");
+            }
+        }
+        let reason = match ctx.hw.suspend() {
             Err(e) => {
                 log!("sleep: suspend failed: {e}");
-                if retried {
-                    log!("sleep: giving up, staying awake");
-                    break;
-                }
-                retried = true;
-                ctx.hw.pause(RETRY_MS);
+                "suspend failed"
             }
             Ok(()) => match wait_wake(input) {
                 Wake::Real => {
                     log!("sleep: woken by power key or cover");
                     break;
                 }
-                Wake::Quit => return true,
+                Wake::Quit => return SleepEnd::Quit,
                 Wake::Spurious => {
-                    if bounces >= MAX_BOUNCES {
-                        log!("sleep: {bounces} spurious wakeups in a row, staying awake");
-                        break;
+                    if let Some(d) = deadline {
+                        if ctx.hw.now_secs() + MIN_ALARM_SECS >= d {
+                            return power_off(ctx);
+                        }
                     }
-                    bounces += 1;
-                    log!("sleep: spurious wakeup {bounces}/{MAX_BOUNCES}, back to sleep");
+                    if bounces < MAX_BOUNCES {
+                        bounces += 1;
+                        log!("sleep: spurious wakeup {bounces}/{MAX_BOUNCES}, back to sleep");
+                        continue;
+                    }
+                    "too many spurious wakeups"
                 }
             },
+        };
+        log!("sleep: backing off {BACKOFF_TICKS} s on the sleep screen ({reason})");
+        match backoff(input) {
+            Some(Wake::Quit) => return SleepEnd::Quit,
+            Some(_) => {
+                log!("sleep: woken during back-off");
+                break;
+            }
+            None => bounces = 0,
         }
     }
 
+    ctx.hw.clear_wake_alarm();
+    let after = ctx.hw.now_secs().saturating_sub(t0);
+    let summary = ctx.hw.battery_summary();
+    log!("wake: battery {summary} after {after}s");
     // Drop whatever queued up while asleep and the waking press itself.
     input.discard_for(IGNORE_MS);
     view.redraw(ctx);
     ctx.hw.set_brightness(ctx.settings.light);
-    false
+    SleepEnd::Woke
 }
 
 #[cfg(test)]
@@ -264,9 +339,14 @@ mod tests {
     }
 
     fn run(tag: &str, script: &str, hw: &mut dyn Hw, auto_sleep_min: Option<u32>) -> Run {
+        let extra = auto_sleep_min.map(|m| format!("auto_sleep_min\t{m}\n")).unwrap_or_default();
+        run_cfg(tag, script, hw, &extra)
+    }
+
+    fn run_cfg(tag: &str, script: &str, hw: &mut dyn Hw, settings: &str) -> Run {
         let dir = scratch(tag);
-        if let Some(m) = auto_sleep_min {
-            std::fs::write(dir.join("settings.tsv"), format!("auto_sleep_min\t{m}\n")).unwrap();
+        if !settings.is_empty() {
+            std::fs::write(dir.join("settings.tsv"), settings).unwrap();
         }
         let root = dir.join("books");
         std::fs::create_dir_all(&root).unwrap();
@@ -313,15 +393,27 @@ mod tests {
     }
 
     #[test]
-    fn spurious_wakes_are_capped_at_five() {
-        let script = format!("power;{}", "tick;tick;".repeat(6));
+    fn spurious_wakes_are_capped_at_five_then_back_off() {
+        // 1 initial suspend + 5 bounces; the 6th spurious wake backs off 30 ticks on the
+        // sleep screen, then tries again and a power press wakes.
+        let script = format!("power;{}{}power", "tick;tick;".repeat(6), "tick;".repeat(30));
         let mut hw = FakeHw::new();
         let r = run("bounce", &script, &mut hw, None);
-        // 1 initial suspend + 5 bounces; the 6th spurious wake stays awake.
-        assert_eq!(hw.suspends, 6);
-        // Awake again: enter + sleep screen + redraw, light restored.
-        assert_eq!(r.frames.len(), 3);
+        assert_eq!(hw.suspends, 7);
+        // Never woke in between: light stayed 0, restored once at the end.
         assert_eq!(count(&hw, "brightness 20"), 2);
+        assert_eq!(count(&hw, "brightness 0"), 1);
+        assert_eq!(r.frames.len(), 3);
+    }
+
+    #[test]
+    fn power_during_backoff_wakes() {
+        let script = format!("power;{}tick;tick;tick;power", "tick;tick;".repeat(6));
+        let mut hw = FakeHw::new();
+        let r = run("bounce3", &script, &mut hw, None);
+        assert_eq!(hw.suspends, 6);
+        assert_eq!(r.frames.len(), 3);
+        assert_eq!(hw.brightness, 20);
     }
 
     #[test]
@@ -356,23 +448,36 @@ mod tests {
     }
 
     #[test]
-    fn suspend_failure_retries_once_then_stays_awake() {
+    fn suspend_failure_backs_off_then_retries_and_stays_asleep() {
         let mut hw = FakeHw::new();
         hw.suspend_results.push_back(Err("busy".into()));
         hw.suspend_results.push_back(Err("busy".into()));
-        let r = run("fail", "power;tick", &mut hw, None);
-        assert_eq!(hw.suspends, 2);
-        assert_eq!(count(&hw, "pause 2000"), 1);
-        // Redrawn and light restored even though the device never slept.
+        // Two refusals, each followed by a 30-tick back-off; the third try succeeds, power wakes.
+        let script = format!("power;{}{}power", "tick;".repeat(30), "tick;".repeat(30));
+        let r = run("fail", &script, &mut hw, None);
+        assert_eq!(hw.suspends, 3);
+        assert_eq!(count(&hw, "pause 2000"), 0);
+        assert_eq!(count(&hw, "brightness 0"), 1);
         assert_eq!(r.frames.len(), 3);
         assert_eq!(hw.brightness, 20);
+    }
+
+    #[test]
+    fn suspend_failure_never_restores_light_until_real_wake() {
+        // Script ends during the back-off: Quit, still on the sleep screen, light off.
+        let mut hw = FakeHw::new();
+        hw.suspend_results.push_back(Err("busy".into()));
+        let r = run("fail3", "power;tick;tick", &mut hw, None);
+        assert_eq!((r.code, hw.suspends, hw.brightness), (0, 1, 0));
+        assert_eq!(r.frames.len(), 2);
     }
 
     #[test]
     fn suspend_failure_then_success() {
         let mut hw = FakeHw::new();
         hw.suspend_results.push_back(Err("busy".into()));
-        let r = run("fail2", "power;power", &mut hw, None);
+        let script = format!("power;{}power", "tick;".repeat(30));
+        let r = run("fail2", &script, &mut hw, None);
         assert_eq!(hw.suspends, 2);
         assert_eq!(r.frames.len(), 3);
     }
@@ -411,6 +516,18 @@ mod tests {
             self.reads += 1;
             Some((9, (40 + self.reads) % 60))
         }
+        fn battery_summary(&mut self) -> String {
+            self.inner.battery_summary()
+        }
+        fn now_secs(&mut self) -> u64 {
+            self.inner.now_secs()
+        }
+        fn set_wake_alarm(&mut self, secs: u64) -> Result<(), String> {
+            self.inner.set_wake_alarm(secs)
+        }
+        fn clear_wake_alarm(&mut self) {
+            self.inner.clear_wake_alarm()
+        }
         fn pause(&mut self, ms: u64) {
             self.inner.pause(ms)
         }
@@ -432,5 +549,99 @@ mod tests {
         let mut hw = FakeHw::new();
         let r = run("status0", &"tick;".repeat(130), &mut hw, None);
         assert_eq!(r.frames.len(), 1);
+    }
+
+    // Power-off after a long sleep.
+
+    #[test]
+    fn deadline_reached_powers_off_with_exit_44() {
+        let mut hw = FakeHw::new();
+        hw.suspend_advance_secs = 3 * 3600 + 10;
+        let t0 = hw.now;
+        // Suspend returns, wait window passes with no real wake: the deadline has passed.
+        let r = run("poweroff", "power;tick;tick", &mut hw, None);
+        assert_eq!(r.code, crate::app::EXIT_POWER_OFF);
+        assert_eq!(r.code, 44);
+        assert_eq!(hw.suspends, 1);
+        // Armed for the full 3 h before suspending; cleared before powering off.
+        assert_eq!(count(&hw, "alarm 10800"), 1);
+        assert!(hw.alarm.is_none());
+        let _ = t0;
+        // enter, sleep screen, power-off screen: all Full; light never restored.
+        assert_eq!(r.modes(), [Refresh::Full, Refresh::Full, Refresh::Full]);
+        assert_eq!(hw.brightness, 0);
+    }
+
+    #[test]
+    fn alarm_arms_remaining_seconds_after_spurious_wake() {
+        let mut hw = FakeHw::new();
+        hw.suspend_advance_secs = 3600;
+        // Three 1 h spurious wakes, then power wakes during the third wait window.
+        let r = run("remaining", "power;tick;tick;tick;tick;power", &mut hw, None);
+        assert_eq!(r.code, 0);
+        assert_eq!(hw.suspends, 3);
+        let alarms: Vec<_> = hw.calls.iter().filter(|c| c.starts_with("alarm ") && *c != "alarm clear").cloned().collect();
+        assert_eq!(alarms, ["alarm 10800", "alarm 7200", "alarm 3600"]);
+        assert!(hw.alarm.is_none(), "a real wake clears the alarm");
+        assert_eq!(hw.brightness, 20);
+    }
+
+    #[test]
+    fn near_deadline_alarm_is_at_least_five_seconds() {
+        let mut hw = FakeHw::new();
+        hw.suspend_advance_secs = 3 * 3600 - 2;
+        // First suspend leaves 2 s: that is within 5 s of the deadline, so power off.
+        let r = run("min5", "power;tick;tick", &mut hw, None);
+        assert_eq!(r.code, 44);
+    }
+
+    #[test]
+    fn power_off_min_zero_never_arms_or_powers_off() {
+        let mut hw = FakeHw::new();
+        hw.suspend_advance_secs = 1_000_000;
+        let r = run_cfg("never", "power;tick;tick;power", &mut hw, "power_off_min\t0\n");
+        assert_eq!(r.code, 0);
+        assert_eq!(hw.suspends, 2);
+        assert!(hw.calls.iter().all(|c| !c.starts_with("alarm ") || c == "alarm clear"));
+    }
+
+    #[test]
+    fn real_wake_clears_alarm() {
+        let mut hw = FakeHw::new();
+        let r = run("clear", "power;power", &mut hw, None);
+        assert_eq!(r.code, 0);
+        assert_eq!(count(&hw, "alarm 10800"), 1);
+        assert_eq!(hw.calls.last().map(String::as_str), Some("brightness 20"));
+        assert!(hw.alarm.is_none());
+        assert_eq!(count(&hw, "alarm clear"), 1);
+    }
+
+    #[test]
+    fn custom_power_off_min_sets_alarm() {
+        let mut hw = FakeHw::new();
+        run_cfg("custom", "power;power", &mut hw, "power_off_min\t1\n");
+        assert_eq!(count(&hw, "alarm 60"), 1);
+    }
+
+    #[test]
+    fn charging_sleep_never_powers_off_or_arms() {
+        let mut hw = FakeHw::new();
+        hw.battery.charging = true;
+        hw.suspend_advance_secs = 1_000_000;
+        let r = run("charging", "power;tick;tick;tick;power", &mut hw, None);
+        assert_eq!(r.code, 0);
+        assert_eq!(hw.suspends, 0);
+        assert!(hw.calls.iter().all(|c| !c.starts_with("alarm ") || c == "alarm clear"));
+    }
+
+    #[test]
+    fn suspend_error_backoff_still_checks_deadline() {
+        // A refused suspend whose back-off outlasts the deadline powers off at the next try.
+        let mut hw = FakeHw::new();
+        hw.suspend_results.push_back(Err("busy".into()));
+        let r = run_cfg("fail-deadline", &format!("power;{}", "tick;".repeat(30)), &mut hw, "power_off_min\t1\n");
+        // The fake clock does not move without suspend, so the deadline is still ahead: second try.
+        assert_eq!(hw.suspends, 2);
+        assert_eq!(r.code, 0);
     }
 }

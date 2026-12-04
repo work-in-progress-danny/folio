@@ -16,7 +16,9 @@ pub const LIGHT_DEFAULT: u32 = 20;
 pub const WARMTH_DEFAULT: u32 = 0;
 /// Selectable idle times before auto sleep, in minutes (0 = never).
 pub const AUTO_SLEEP_CHOICES: [u32; 5] = [0, 5, 10, 15, 30];
-pub const AUTO_SLEEP_DEFAULT: u32 = 10;
+pub const AUTO_SLEEP_DEFAULT: u32 = 5;
+/// Minutes asleep before powering off (0 = never).
+pub const POWER_OFF_DEFAULT: u32 = 180;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -32,6 +34,8 @@ pub struct Settings {
     pub warmth: u32,
     /// Minutes without touch before sleeping; 0 = never.
     pub auto_sleep_min: u32,
+    /// Minutes asleep before the device powers off; 0 = never. No UI.
+    pub power_off_min: u32,
     /// Show the time in the reader footer centre.
     pub footer_clock: bool,
     /// Unknown keys, preserved on save.
@@ -57,6 +61,7 @@ impl Settings {
             light: LIGHT_DEFAULT,
             warmth: WARMTH_DEFAULT,
             auto_sleep_min: AUTO_SLEEP_DEFAULT,
+            power_off_min: POWER_OFF_DEFAULT,
             footer_clock: false,
             extra: Vec::new(),
             file: dir.join("settings.tsv"),
@@ -103,6 +108,11 @@ impl Settings {
                 "auto_sleep_min" => {
                     if let Ok(n) = v.parse::<u32>() {
                         self.auto_sleep_min = nearest_choice(n);
+                    }
+                }
+                "power_off_min" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        self.power_off_min = n.min(100_000);
                     }
                 }
                 "footer_clock" => match v.to_ascii_lowercase().as_str() {
@@ -165,6 +175,7 @@ impl Settings {
             "light\t{}\nwarmth\t{}\nauto_sleep_min\t{}\nfooter_clock\t{}\n",
             self.light, self.warmth, self.auto_sleep_min, self.footer_clock as u8
         ));
+        t.push_str(&format!("power_off_min\t{}\n", self.power_off_min));
         for (k, v) in &self.extra {
             t.push_str(&format!("{k}\t{v}\n"));
         }
@@ -258,11 +269,11 @@ mod tests {
     #[test]
     fn power_keys_defaults_and_parse() {
         let s = parse("");
-        assert_eq!((s.light, s.warmth, s.auto_sleep_min, s.footer_clock), (20, 0, 10, false));
+        assert_eq!((s.light, s.warmth, s.auto_sleep_min, s.footer_clock), (20, 0, 5, false));
         let s = parse("light\t47\nwarmth\t250\nauto_sleep_min\t14\nfooter_clock\ton\n");
         assert_eq!((s.light, s.warmth, s.auto_sleep_min, s.footer_clock), (45, 100, 15, true));
         let s = parse("light\tx\nauto_sleep_min\t-3\nfooter_clock\tmaybe\n");
-        assert_eq!((s.light, s.auto_sleep_min, s.footer_clock), (20, 10, false));
+        assert_eq!((s.light, s.auto_sleep_min, s.footer_clock), (20, 5, false));
     }
 
     #[test]
@@ -286,6 +297,15 @@ mod tests {
     }
 
     #[test]
+    fn power_off_min_default_and_parse() {
+        assert_eq!(parse("").power_off_min, 180);
+        assert_eq!(parse("power_off_min\t0\n").power_off_min, 0);
+        assert_eq!(parse("power_off_min\t90\n").power_off_min, 90);
+        assert_eq!(parse("power_off_min\tx\n").power_off_min, 180);
+        assert_eq!(parse("").auto_sleep_min, 5);
+    }
+
+    #[test]
     fn power_keys_round_trip() {
         let dir = std::env::temp_dir().join(format!("folio-settings-power-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -294,6 +314,7 @@ mod tests {
         s.warmth = 35;
         s.auto_sleep_min = 0;
         s.footer_clock = true;
+        s.power_off_min = 45;
         s.save();
         let text = std::fs::read_to_string(dir.join("settings.tsv")).unwrap();
         assert!(text.contains("light\t65\n") && text.contains("warmth\t35\n"));

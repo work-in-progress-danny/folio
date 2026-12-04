@@ -16,6 +16,10 @@ const LIGHT_MIXER: &str = "/sys/class/backlight/lm3630a_led/color";
 const NL_MAX: u32 = 10;
 const STATE_EXTENDED: &str = "/sys/power/state-extended";
 const STATE: &str = "/sys/power/state";
+const WAKE_ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
+/// `mem` writes are refused (EPERM) until the e-ink driver's pipeline has gone idle.
+const SUSPEND_TRIES: u32 = 15;
+const SUSPEND_RETRY_MS: u64 = 400;
 
 pub struct KoboHw {
     warned: HashSet<&'static str>,
@@ -39,7 +43,10 @@ impl KoboHw {
                 log!("hw: led: write {value:?} to {file}: {e}");
             }
         }
-        KoboHw { warned: HashSet::new(), warmth: Path::new(LIGHT_MIXER).exists() }
+        let mut hw = KoboHw { warned: HashSet::new(), warmth: Path::new(LIGHT_MIXER).exists() };
+        // A stale alarm from an earlier run must not wake or power anything unexpectedly.
+        hw.clear_wake_alarm();
+        hw
     }
 
     /// Log a failure once per `key`.
@@ -111,8 +118,27 @@ impl Hw for KoboHw {
         std::thread::sleep(Duration::from_secs(2));
         // SAFETY: sync() takes no arguments and has no failure mode.
         unsafe { libc::sync() };
-        let wall = std::time::SystemTime::now();
-        let r = self.write("state", STATE, "mem");
+        // The first writes after the screen was drawn usually fail with EPERM until the e-ink
+        // driver is idle; retry (state-extended stays 1) and log how long it took.
+        let first = std::time::Instant::now();
+        let mut tries = 0;
+        let (r, wall, waited_ms) = loop {
+            tries += 1;
+            let waited_ms = first.elapsed().as_millis();
+            let wall = std::time::SystemTime::now();
+            let e = match std::fs::OpenOptions::new().write(true).open(STATE).and_then(|mut f| f.write_all(b"mem")) {
+                Ok(()) => break (Ok(()), wall, waited_ms),
+                Err(e) => e,
+            };
+            if e.raw_os_error() == Some(1) && tries < SUSPEND_TRIES {
+                std::thread::sleep(Duration::from_millis(SUSPEND_RETRY_MS));
+                continue;
+            }
+            let msg = format!("write \"mem\" to {STATE}: {e}");
+            self.warn("state", msg.clone());
+            break (Err(msg), wall, waited_ms);
+        };
+        log!("hw: suspend: mem write ok={} after {tries} tries, final try began {waited_ms} ms after the first", r.is_ok());
         // Diagnostics for wake-ups nobody asked for: how long the device was really down
         // (the log's own clock stops during suspend) and what the kernel says woke it.
         let slept = wall.elapsed().map(|d| d.as_secs()).unwrap_or(0);
@@ -171,6 +197,32 @@ impl Hw for KoboHw {
                 None
             }
         }
+    }
+
+    fn battery_summary(&mut self) -> String {
+        let rd = |n: &str| std::fs::read_to_string(format!("{BATTERY_DIR}/{n}")).map(|s| s.trim().to_string()).unwrap_or_else(|_| "?".into());
+        format!(
+            "capacity={} status={} charge_now={} current_now={} voltage_now={}",
+            rd("capacity"),
+            rd("status"),
+            rd("charge_now"),
+            rd("current_now"),
+            rd("voltage_now")
+        )
+    }
+
+    fn now_secs(&mut self) -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+
+    fn set_wake_alarm(&mut self, secs_from_now: u64) -> Result<(), String> {
+        // The alarm file only takes a new value once the old one is cleared.
+        self.write("wake alarm", WAKE_ALARM, "0")?;
+        self.write("wake alarm", WAKE_ALARM, &format!("+{secs_from_now}"))
+    }
+
+    fn clear_wake_alarm(&mut self) {
+        let _ = self.write("wake alarm", WAKE_ALARM, "0");
     }
 
     fn pause(&mut self, ms: u64) {

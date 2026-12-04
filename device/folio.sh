@@ -141,6 +141,20 @@ cd "$D" || exit 1
 cat "$LOG" >> folio.log && : > "$LOG"
 sync
 
+# 44 = Folio slept past its power-off deadline and drew the "Powered off" screen. Shut down
+# and never fall through to Kobo's software while the system goes down (block after a successful
+# poweroff). If poweroff is missing or fails and we are still running 30 s later, carry on to the
+# normal hand-over below.
+if [ "$RC" = 44 ]; then
+    echo "=== powering off" >> folio.log
+    sync
+    if poweroff >> folio.log 2>&1; then
+        while :; do sleep 60; done
+    fi
+    sleep 30
+    echo "=== poweroff failed and still running, handing over to Kobo's software" >> folio.log
+fi
+
 # 43 = Folio found a new build on the partition after USB transfer. Start again from the
 # partition's copy of this script, so a new launcher is picked up too. If the new build is
 # broken it exits with something else and we fall through to Kobo's software as usual.
