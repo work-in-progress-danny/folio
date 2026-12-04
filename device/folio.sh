@@ -29,6 +29,17 @@ if [ ! -e probe2.log ]; then
         echo "=== usb gadget";            ls /sys/kernel/config/usb_gadget/ 2>&1; ls /sys/class/udc/ 2>&1; lsmod 2>&1; ls /drivers/*/usb/gadget 2>&1; ls /drivers/* 2>&1 | head -60
         echo "=== partitions";            cat /proc/partitions; cat /proc/cmdline
         echo "=== busybox applets";       busybox 2>&1 | tail -40
+        echo "=== watchdog";              ls -l /dev/watchdog* 2>&1; for p in /proc/[0-9]*; do ls -l "$p/fd" 2>/dev/null | grep -q watchdog && echo "watchdog open by $p $(cat "$p/cmdline" | tr '\0' ' ')"; done
+        echo "=== rcK";                   cat /etc/init.d/rcK 2>&1
+        echo "=== other init scripts";    for f in /etc/init.d/*; do case "$f" in */rcS|*/rcK) ;; *) echo "##### $f"; cat "$f" 2>&1;; esac; done
+        echo "=== kobo launchers";        for f in /usr/local/Kobo/*.sh /sbin/kobo_getty.sh; do echo "##### $f"; cat "$f" 2>&1; done
+        echo "=== udev rules";            ls -l /etc/udev/rules.d/ /lib/udev/rules.d/ 2>&1; for f in /etc/udev/rules.d/*; do echo "##### $f"; cat "$f" 2>&1; done
+        echo "=== udev helper scripts";   ls -l /lib/udev/ /usr/local/Kobo/udev/ 2>&1; for f in /usr/local/Kobo/udev/*; do echo "##### $f"; cat "$f" 2>&1; done
+        echo "=== boot counters / env";   ls /sbin /usr/sbin /usr/bin /bin 2>&1 | grep -iE "boot|fw_|ntx|hwconfig|recovery"; fw_printenv 2>&1 | head -60
+        echo "=== rootfs space";          df -h 2>&1; ls -la / /usr/local /usr/local/Kobo 2>&1 | head -120
+        echo "=== ssh flag";              ls -la /mnt/onboard/.kobo/ssh-* /etc/dropbear /usr/sbin/dropbear /usr/bin/dropbear* 2>&1
+        echo "=== localtime";             ls -l /etc/localtime 2>&1; echo "TZ=$TZ"
+        echo "=== hardware status fifo";  ls -l /tmp/nickel-hardware-status /tmp 2>&1
     } > probe2.log 2>&1
 fi
 
