@@ -96,12 +96,13 @@ impl Health {
             _ => {}
         }
         if self.ticks >= HEALTHY_TICKS || self.start.elapsed().as_secs() >= HEALTHY_SECS || self.inputs >= HEALTHY_INPUTS {
-            self.done = true;
-            // Temp file + rename so the gate never reads a half-written number. Errors are
-            // ignored: the worst case is the counter stays and the gate gives up on Folio sooner.
+            // Temp file + rename so the gate never reads a half-written number. A failed write
+            // (the partition is unmounted during USB transfer) is retried on the next event.
             let tmp = state_dir.join("boot-count.tmp");
-            let _ = std::fs::write(&tmp, "0\n").and_then(|_| std::fs::rename(&tmp, state_dir.join("boot-count")));
-            log!("healthy: boot-count cleared");
+            if std::fs::write(&tmp, "0\n").and_then(|_| std::fs::rename(&tmp, state_dir.join("boot-count"))).is_ok() {
+                self.done = true;
+                log!("healthy: boot-count cleared");
+            }
         }
     }
 }
