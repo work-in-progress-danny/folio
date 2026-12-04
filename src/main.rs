@@ -1,0 +1,137 @@
+//! Folio: a small e-reader for the Kobo Clara BW.
+
+#[macro_use]
+mod log;
+mod app;
+mod contents_view;
+mod display;
+mod doc;
+mod epub;
+mod gfx;
+mod input;
+mod library;
+mod library_view;
+mod reader_view;
+mod settings;
+mod settings_view;
+mod state;
+mod text;
+mod ui;
+
+use display::Display;
+use input::Input;
+use std::path::PathBuf;
+
+struct Args {
+    root: PathBuf,
+    state_dir: Option<PathBuf>,
+    font_dir: Option<PathBuf>,
+    fonts_dir: Option<PathBuf>,
+    book: Option<PathBuf>,
+    png: Option<PathBuf>,
+    no_png: bool,
+    script: Option<String>,
+    dump_toc: Option<PathBuf>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args {
+        root: "/mnt/onboard".into(),
+        state_dir: None,
+        font_dir: None,
+        fonts_dir: None,
+        book: None,
+        png: None,
+        no_png: false,
+        script: None,
+        dump_toc: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(arg) = it.next() {
+        let mut val = |name: &str| it.next().ok_or_else(|| format!("{name} needs a value"));
+        match arg.as_str() {
+            "--root" => a.root = val("--root")?.into(),
+            "--state-dir" => a.state_dir = Some(val("--state-dir")?.into()),
+            "--font-dir" => a.font_dir = Some(val("--font-dir")?.into()),
+            "--fonts-dir" => a.fonts_dir = Some(val("--fonts-dir")?.into()),
+            "--book" => a.book = Some(val("--book")?.into()),
+            "--png" => a.png = Some(val("--png")?.into()),
+            "--no-png" => a.no_png = true,
+            "--script" => a.script = Some(val("--script")?),
+            "--dump-toc" => a.dump_toc = Some(val("--dump-toc")?.into()),
+            other => return Err(format!("unknown argument {other:?}")),
+        }
+    }
+    Ok(a)
+}
+
+fn fail(msg: String) -> ! {
+    log!("fatal: {msg}");
+    std::process::exit(1)
+}
+
+#[cfg(target_os = "linux")]
+fn device_backends() -> Result<(Box<dyn Display>, Box<dyn Input>), String> {
+    let d = display::kobo::KoboDisplay::open()?;
+    let size = d.size();
+    let i = input::kobo::KoboInput::open(size)?;
+    Ok((Box::new(d), Box::new(i)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn device_backends() -> Result<(Box<dyn Display>, Box<dyn Input>), String> {
+    Err("no device backend on this OS; use --png <dir> (or --no-png) --script <events>".into())
+}
+
+fn main() {
+    log::ms();
+    let args = parse_args().unwrap_or_else(|e| fail(e));
+    if let Some(path) = &args.dump_toc {
+        // Debug aid: print the table of contents and heading classification, then exit.
+        epub::dump(path).unwrap_or_else(|e| fail(e));
+        return;
+    }
+    log!("folio {} starting", env!("CARGO_PKG_VERSION"));
+
+    let state_dir = args.state_dir.clone().unwrap_or_else(|| {
+        std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| ".".into())
+    });
+    if let Err(e) = std::fs::create_dir_all(&state_dir) {
+        log!("state dir {}: {e}", state_dir.display());
+    }
+
+    let host_input = |script: Option<&str>| {
+        input::script::ScriptInput::parse(script.unwrap_or("")).unwrap_or_else(|e| fail(e))
+    };
+    let (mut display, mut input): (Box<dyn Display>, Box<dyn Input>) = match (&args.png, args.no_png) {
+        (Some(dir), _) => {
+            let d = display::png::PngDisplay::new(dir.clone(), (1072, 1448)).unwrap_or_else(|e| fail(e));
+            (Box::new(d), Box::new(host_input(args.script.as_deref())))
+        }
+        (None, true) => (Box::new(display::null::NullDisplay::new((1072, 1448))), Box::new(host_input(args.script.as_deref()))),
+        (None, false) => device_backends().unwrap_or_else(|e| fail(e)),
+    };
+
+    let (w, h) = display.size();
+    log!("display geometry: {w}x{h}");
+    let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| ".".into());
+    let fonts_dir = args.fonts_dir.clone().unwrap_or_else(|| exe_dir.join("fonts"));
+    let mut catalog = gfx::discover(&fonts_dir);
+    log!("font families: {}", catalog.iter().map(|f| f.name.as_str()).collect::<Vec<_>>().join(", "));
+    let saved = settings::Settings::load(&state_dir);
+    // `--font-dir` (a single family) wins over the saved choice.
+    let want = match &args.font_dir {
+        Some(d) => {
+            let name = format!("{} (--font-dir)", d.file_name().and_then(|n| n.to_str()).unwrap_or("custom"));
+            catalog.push(gfx::FamilySpec { name: name.clone(), src: gfx::Src::Dir(d.clone()) });
+            name
+        }
+        None if saved.font.is_empty() => gfx::BUILTIN_NAME.to_string(),
+        None => saved.font.clone(),
+    };
+    let fonts = gfx::Fonts::new(catalog, &want).unwrap_or_else(|e| fail(format!("fonts: {e}")));
+    let book = args.book.map(|p| p.canonicalize().unwrap_or(p));
+    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir).run(book);
+    log!("exiting with {code}");
+    std::process::exit(code);
+}

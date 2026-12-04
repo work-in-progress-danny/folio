@@ -1,0 +1,244 @@
+//! Kobo input: touch screen (event1) and power button (event2) via poll().
+
+use super::{Event, Input};
+use std::collections::VecDeque;
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::unix::io::AsRawFd;
+
+const TOUCH_DEV: &str = "/dev/input/event1";
+const POWER_DEV: &str = "/dev/input/event2";
+
+const EV_SYN: u16 = 0;
+const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
+const SYN_REPORT: u16 = 0;
+const KEY_POWER: u16 = 116;
+const BTN_TOUCH: u16 = 0x14a;
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
+const ABS_MT_POSITION_X: u16 = 0x35;
+const ABS_MT_POSITION_Y: u16 = 0x36;
+const ABS_MT_TRACKING_ID: u16 = 0x39;
+
+const EVIOCGABS_BASE: u32 = 0x8018_4540;
+
+const TAP_MAX_MOVE: i32 = 40;
+const SWIPE_MIN_DX: i32 = 120;
+const SWIPE_MIN_DY: i32 = 120;
+const RAW_LOG_LIMIT: u32 = 400;
+
+/// Raw axis range as reported by EVIOCGABS.
+#[derive(Clone, Copy, Debug)]
+struct Range {
+    min: i32,
+    max: i32,
+}
+
+pub struct KoboInput {
+    touch: File,
+    power: File,
+    screen: (u32, u32),
+    /// Range of raw ABS_MT_POSITION_X.
+    rx: Range,
+    /// Range of raw ABS_MT_POSITION_Y.
+    ry: Range,
+    queue: VecDeque<Event>,
+    raw_logged: u32,
+    // Touch tracking (single finger).
+    down: bool,
+    raw_x: i32,
+    raw_y: i32,
+    have_x: bool,
+    have_y: bool,
+    pos_dirty: bool,
+    start: Option<(i32, i32)>,
+    cur: (i32, i32),
+}
+
+fn query_abs(file: &File, code: u16) -> Option<Range> {
+    let mut a = [0i32; 6]; // value, min, max, fuzz, flat, resolution
+    // SAFETY: buffer is 24 bytes = sizeof(struct input_absinfo).
+    let r = unsafe { libc::ioctl(file.as_raw_fd(), (EVIOCGABS_BASE + code as u32) as _, a.as_mut_ptr()) };
+    if r < 0 {
+        log!("EVIOCGABS {code:#x} failed: {}", std::io::Error::last_os_error());
+        return None;
+    }
+    log!("absinfo {code:#x}: value={} min={} max={} fuzz={} flat={} res={}", a[0], a[1], a[2], a[3], a[4], a[5]);
+    Some(Range { min: a[1], max: a[2] })
+}
+
+impl KoboInput {
+    pub fn open(screen: (u32, u32)) -> Result<KoboInput, String> {
+        let open = |p: &str| OpenOptions::new().read(true).open(p).map_err(|e| format!("open {p}: {e}"));
+        let touch = open(TOUCH_DEV)?;
+        let power = open(POWER_DEV)?;
+        // Fallback: assume raw ranges already equal pixel ranges (raw X spans
+        // the screen height, raw Y the screen width, because axes are swapped).
+        let rx = query_abs(&touch, ABS_MT_POSITION_X).unwrap_or(Range { min: 0, max: screen.1 as i32 - 1 });
+        let ry = query_abs(&touch, ABS_MT_POSITION_Y).unwrap_or(Range { min: 0, max: screen.0 as i32 - 1 });
+        Ok(KoboInput {
+            touch,
+            power,
+            screen,
+            rx,
+            ry,
+            queue: VecDeque::new(),
+            raw_logged: 0,
+            down: false,
+            raw_x: 0,
+            raw_y: 0,
+            have_x: false,
+            have_y: false,
+            pos_dirty: false,
+            start: None,
+            cur: (0, 0),
+        })
+    }
+
+    /// The ONE place that maps raw touch coordinates to screen pixels.
+    /// Currently: swap axes, then mirror X (per FBInk's device table).
+    fn map_touch(&self, raw_x: i32, raw_y: i32) -> (i32, i32) {
+        let scale = |v: i32, r: Range, dim: u32| -> i32 {
+            let span = (r.max - r.min).max(1) as i64;
+            ((v - r.min) as i64 * (dim as i64 - 1) / span).clamp(0, dim as i64 - 1) as i32
+        };
+        let sx = scale(raw_y, self.ry, self.screen.0);
+        let sy = scale(raw_x, self.rx, self.screen.1);
+        (self.screen.0 as i32 - 1 - sx, sy)
+    }
+
+    fn flush_pos(&mut self) {
+        if self.pos_dirty && self.have_x && self.have_y {
+            self.cur = self.map_touch(self.raw_x, self.raw_y);
+            if self.start.is_none() {
+                self.start = Some(self.cur);
+            }
+            self.down = true;
+        }
+        self.pos_dirty = false;
+    }
+
+    fn finger_up(&mut self) {
+        self.flush_pos();
+        if let Some((sx, sy)) = self.start {
+            let (dx, dy) = (self.cur.0 - sx, self.cur.1 - sy);
+            if dx.abs() > SWIPE_MIN_DX && dx.abs() > dy.abs() {
+                self.queue.push_back(if dx < 0 { Event::SwipeLeft } else { Event::SwipeRight });
+            } else if dy.abs() > SWIPE_MIN_DY && dy.abs() > dx.abs() {
+                self.queue.push_back(if dy < 0 { Event::SwipeUp } else { Event::SwipeDown });
+            } else if dx * dx + dy * dy < TAP_MAX_MOVE * TAP_MAX_MOVE {
+                self.queue.push_back(Event::Tap { x: sx, y: sy });
+            } else {
+                log!("touch ignored: moved dx={dx} dy={dy}");
+            }
+        }
+        self.down = false;
+        self.start = None;
+        self.have_x = false;
+        self.have_y = false;
+        self.pos_dirty = false;
+    }
+
+    fn touch_event(&mut self, ty: u16, code: u16, value: i32) {
+        match (ty, code) {
+            (EV_ABS, ABS_MT_POSITION_X) | (EV_ABS, ABS_X) => {
+                self.raw_x = value;
+                self.have_x = true;
+                self.pos_dirty = true;
+            }
+            (EV_ABS, ABS_MT_POSITION_Y) | (EV_ABS, ABS_Y) => {
+                self.raw_y = value;
+                self.have_y = true;
+                self.pos_dirty = true;
+            }
+            (EV_ABS, ABS_MT_TRACKING_ID) if value == -1 => self.finger_up(),
+            (EV_KEY, BTN_TOUCH) if value == 0 => self.finger_up(),
+            (EV_SYN, SYN_REPORT) => {
+                if self.pos_dirty {
+                    self.flush_pos();
+                } else if self.down && self.start.is_some() {
+                    // Frame without position while a finger was down.
+                    self.finger_up();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn log_raw(&mut self, dev: &str, buf: &[u8]) {
+        if self.raw_logged >= RAW_LOG_LIMIT {
+            return;
+        }
+        let sec = u32::from_ne_bytes(buf[0..4].try_into().unwrap());
+        let usec = u32::from_ne_bytes(buf[4..8].try_into().unwrap());
+        let ty = u16::from_ne_bytes(buf[8..10].try_into().unwrap());
+        let code = u16::from_ne_bytes(buf[10..12].try_into().unwrap());
+        let value = i32::from_ne_bytes(buf[12..16].try_into().unwrap());
+        self.raw_logged += 1;
+        log!("raw {dev} t={sec}.{usec:06} type={ty} code={code:#x} value={value}");
+    }
+}
+
+impl Input for KoboInput {
+    fn next_event(&mut self) -> Event {
+        loop {
+            if let Some(e) = self.queue.pop_front() {
+                return e;
+            }
+            let mut fds = [
+                libc::pollfd { fd: self.touch.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.power.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            ];
+            // SAFETY: fds is a valid array of 2 pollfd.
+            let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if r < 0 {
+                let e = std::io::Error::last_os_error();
+                if e.kind() == std::io::ErrorKind::Interrupted {
+                    continue;
+                }
+                log!("poll failed: {e}");
+                return Event::Quit;
+            }
+            let mut buf = [0u8; 16 * 32];
+            if fds[0].revents & libc::POLLIN != 0 {
+                match self.touch.read(&mut buf) {
+                    Ok(n) if n >= 16 => {
+                        for ev in buf[..n - n % 16].chunks_exact(16) {
+                            self.log_raw("touch", ev);
+                            let ty = u16::from_ne_bytes([ev[8], ev[9]]);
+                            let code = u16::from_ne_bytes([ev[10], ev[11]]);
+                            let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);
+                            self.touch_event(ty, code, value);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        log!("touch read failed: {e}");
+                        return Event::Quit;
+                    }
+                }
+            }
+            if fds[1].revents & libc::POLLIN != 0 {
+                match self.power.read(&mut buf) {
+                    Ok(n) if n >= 16 => {
+                        for ev in buf[..n - n % 16].chunks_exact(16) {
+                            self.log_raw("power", ev);
+                            let ty = u16::from_ne_bytes([ev[8], ev[9]]);
+                            let code = u16::from_ne_bytes([ev[10], ev[11]]);
+                            let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);
+                            if ty == EV_KEY && code == KEY_POWER && value == 1 {
+                                self.queue.push_back(Event::Power);
+                            }
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        log!("power read failed: {e}");
+                        return Event::Quit;
+                    }
+                }
+            }
+        }
+    }
+}

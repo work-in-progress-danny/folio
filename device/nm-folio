@@ -1,0 +1,2 @@
+# Folio: home-grown reader, work in progress
+menu_item : main : Folio : cmd_spawn : quiet : exec /mnt/onboard/.adds/folio/folio.sh

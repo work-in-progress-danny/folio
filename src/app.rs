@@ -1,0 +1,134 @@
+//! Application shell: owns the shared context and switches between views.
+
+use crate::display::Display;
+use crate::gfx::{Canvas, Face, Fonts};
+use crate::input::{Event, Input};
+use crate::library_view::LibraryView;
+use crate::reader_view::ReaderView;
+use crate::settings::Settings;
+use crate::settings_view::SettingsView;
+use crate::state::State;
+use crate::ui::*;
+use std::path::PathBuf;
+
+/// Shown when a book cannot be opened; any tap goes back to the library.
+struct ErrorView {
+    msg: String,
+}
+
+impl View for ErrorView {
+    fn enter(&mut self, ctx: &mut Ctx) {
+        ctx.clear();
+        let (w, h) = (ctx.w(), ctx.h());
+        ctx.text_centered(Face::Bold, 48.0, 0, w, h / 2 - 120, "Could not open book");
+        // Word-wrap the message.
+        let max = (w - 2 * MARGIN) as f32;
+        let mut line = String::new();
+        let mut y = h / 2 - 40;
+        for word in self.msg.split_whitespace() {
+            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if ctx.fonts.text_width(Face::Regular, 32.0, &cand) > max && !line.is_empty() {
+                ctx.text(Face::Regular, 32.0, MARGIN as f32, y, &line);
+                y += 46;
+                line = word.to_string();
+            } else {
+                line = cand;
+            }
+        }
+        ctx.text(Face::Regular, 32.0, MARGIN as f32, y, &line);
+        ctx.text_centered(Face::Regular, 36.0, 0, w, h - 160, "Tap anywhere to go back");
+        ctx.present_all(crate::display::Refresh::Full);
+    }
+
+    fn event(&mut self, ev: Event, _ctx: &mut Ctx) -> Action {
+        match ev {
+            Event::Quit | Event::Power => Action::Exit,
+            Event::Tap { .. } | Event::SwipeLeft | Event::SwipeRight => Action::ToLibrary,
+            Event::SwipeUp | Event::SwipeDown => Action::None,
+        }
+    }
+}
+
+pub struct App<'a> {
+    ctx: Ctx<'a>,
+    input: &'a mut dyn Input,
+}
+
+impl<'a> App<'a> {
+    pub fn new(
+        display: &'a mut dyn Display,
+        input: &'a mut dyn Input,
+        fonts: Fonts,
+        root: PathBuf,
+        state_dir: PathBuf,
+    ) -> App<'a> {
+        let (w, h) = display.size();
+        let state = State::load(&state_dir);
+        let settings = Settings::load(&state_dir);
+        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, settings, root, state_dir };
+        App { ctx, input }
+    }
+
+    fn open_book(&mut self, path: &std::path::Path) -> Box<dyn View> {
+        match ReaderView::open(path, &mut self.ctx) {
+            Ok(v) => Box::new(v),
+            Err(e) => {
+                log!("open {}: {e}", path.display());
+                Box::new(ErrorView { msg: format!("{}: {e}", path.display()) })
+            }
+        }
+    }
+
+    /// Run until exit; returns the process exit code. `book` skips the library.
+    pub fn run(&mut self, book: Option<PathBuf>) -> i32 {
+        let mut view: Box<dyn View> = match book {
+            Some(p) => self.open_book(&p),
+            None => Box::new(LibraryView::new(&mut self.ctx)),
+        };
+        view.enter(&mut self.ctx);
+        // The view that opened the settings, resumed when they close.
+        let mut parent: Option<Box<dyn View>> = None;
+        loop {
+            let ev = self.input.next_event();
+            log!("event {ev:?}");
+            let next: Box<dyn View> = match view.event(ev, &mut self.ctx) {
+                Action::None => continue,
+                Action::Exit => return 0,
+                Action::OpenBook(p) => self.open_book(&p),
+                Action::ToLibrary => Box::new(LibraryView::new(&mut self.ctx)),
+                Action::OpenSettings => {
+                    let sv: Box<dyn View> = Box::new(SettingsView::new());
+                    parent = Some(std::mem::replace(&mut view, sv));
+                    view.enter(&mut self.ctx);
+                    continue;
+                }
+                Action::CloseSettings => {
+                    if let Some(p) = parent.take() {
+                        view = p;
+                        view.resume(&mut self.ctx);
+                    }
+                    continue;
+                }
+                Action::OpenContents(cv) => {
+                    let cv: Box<dyn View> = Box::new(cv);
+                    parent = Some(std::mem::replace(&mut view, cv));
+                    view.enter(&mut self.ctx);
+                    continue;
+                }
+                Action::CloseContents(target) => {
+                    if let Some(p) = parent.take() {
+                        view = p;
+                        match target {
+                            Some(i) => view.goto(&mut self.ctx, i),
+                            None => view.resume(&mut self.ctx),
+                        }
+                    }
+                    continue;
+                }
+            };
+            parent = None;
+            view = next;
+            view.enter(&mut self.ctx);
+        }
+    }
+}
