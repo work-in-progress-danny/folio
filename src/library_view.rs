@@ -111,7 +111,8 @@ impl LibraryView {
         let base = EXIT_Y + EXIT_H / 2 + (ctx.fonts.ascent(Face::Bold, 44.0) * 0.35) as i32;
         ctx.text(Face::Bold, 44.0, MARGIN as f32, base, "Library");
         let er = exit_rect(w);
-        ctx.button(er, "Exit");
+        let label = ctx.exit_label();
+        ctx.button(er, label);
         ctx.button(aa_rect(w, EXIT_Y, EXIT_H), "Aa");
         ctx.button(usb_rect(w, EXIT_Y, EXIT_H), "USB");
         let st = ctx.status();

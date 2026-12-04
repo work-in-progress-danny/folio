@@ -63,6 +63,49 @@ pub struct App<'a> {
     pub trace: Vec<&'static str>,
 }
 
+#[cfg(test)]
+mod tests;
+
+/// Seconds / counted ticks of running, or user input events handled, before a run is
+/// called healthy.
+const HEALTHY_SECS: u64 = 20;
+const HEALTHY_TICKS: u32 = 20;
+const HEALTHY_INPUTS: u32 = 3;
+
+/// Decides when this run has proved the build works, and then clears the crash counter
+/// `<state-dir>/boot-count` (read by device/boot/boot-gate.sh) exactly once.
+struct Health {
+    start: std::time::Instant,
+    ticks: u32,
+    inputs: u32,
+    done: bool,
+}
+
+impl Health {
+    fn new() -> Health {
+        Health { start: std::time::Instant::now(), ticks: 0, inputs: 0, done: false }
+    }
+
+    fn observe(&mut self, ev: Event, state_dir: &std::path::Path) {
+        if self.done {
+            return;
+        }
+        match ev {
+            Event::Tick => self.ticks += 1,
+            Event::Tap { .. } | Event::SwipeLeft | Event::SwipeRight | Event::SwipeUp | Event::SwipeDown => self.inputs += 1,
+            _ => {}
+        }
+        if self.ticks >= HEALTHY_TICKS || self.start.elapsed().as_secs() >= HEALTHY_SECS || self.inputs >= HEALTHY_INPUTS {
+            self.done = true;
+            // Temp file + rename so the gate never reads a half-written number. Errors are
+            // ignored: the worst case is the counter stays and the gate gives up on Folio sooner.
+            let tmp = state_dir.join("boot-count.tmp");
+            let _ = std::fs::write(&tmp, "0\n").and_then(|_| std::fs::rename(&tmp, state_dir.join("boot-count")));
+            log!("healthy: boot-count cleared");
+        }
+    }
+}
+
 impl<'a> App<'a> {
     pub fn new(
         display: &'a mut dyn Display,
@@ -76,7 +119,7 @@ impl<'a> App<'a> {
         let (w, h) = display.size();
         let state = State::load(&state_dir);
         let settings = Settings::load(&state_dir);
-        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, settings, root, state_dir, hw };
+        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, settings, root, state_dir, hw, boot: false };
         ctx.hw.set_brightness(ctx.settings.light);
         if ctx.hw.has_warmth() {
             ctx.hw.set_warmth(ctx.settings.warmth);
@@ -89,6 +132,11 @@ impl<'a> App<'a> {
             #[cfg(test)]
             trace: Vec::new(),
         }
+    }
+
+    /// Mark this run as started by the boot gate (`--boot`).
+    pub fn set_boot(&mut self, boot: bool) {
+        self.ctx.boot = boot;
     }
 
     fn open_book(&mut self, path: &std::path::Path) -> Box<dyn View> {
@@ -111,8 +159,10 @@ impl<'a> App<'a> {
         // The view that opened the settings, resumed when they close.
         let mut parent: Option<Box<dyn View>> = None;
         let mut pm = power::Pm::new();
+        let mut health = Health::new();
         loop {
             let ev = self.input.next_event();
+            health.observe(ev, &self.ctx.state_dir);
             if ev != Event::Tick {
                 log!("event {ev:?}");
             }

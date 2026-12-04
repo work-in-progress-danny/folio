@@ -32,6 +32,8 @@ pub struct Ctx<'a> {
     pub root: PathBuf,
     pub state_dir: PathBuf,
     pub hw: &'a mut dyn Hw,
+    /// Started at boot by the boot gate (`--boot`): "Exit" really means "back to Kobo".
+    pub boot: bool,
 }
 
 /// What the status line shows: "HH:MM \u{b7} NN%" plus a charging marker.
@@ -46,6 +48,15 @@ const BOLT_W: i32 = 16;
 const BOLT_GAP: i32 = 10;
 
 impl Ctx<'_> {
+    /// Label of the button that quits Folio (and so starts Kobo's own software).
+    pub fn exit_label(&self) -> &'static str {
+        if self.boot {
+            "Kobo"
+        } else {
+            "Exit"
+        }
+    }
+
     pub fn w(&self) -> i32 {
         self.canvas.w as i32
     }

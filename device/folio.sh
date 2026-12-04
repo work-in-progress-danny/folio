@@ -1,6 +1,9 @@
 #!/bin/sh
-# Folio launcher (run from NickelMenu): stop Kobo's software, run Folio
-# full-screen, then bring Kobo's software back when Folio exits.
+# Folio launcher. Two ways in:
+#  - from NickelMenu (Nickel running): stop Nickel, run Folio full-screen, bring Nickel back.
+#  - with --boot, from /usr/local/folio/boot-gate.sh at power-on (Nickel never started): stop the
+#    boot animation, run Folio, then start Nickel.
+# Either way, ANY exit of Folio ends by handing over to nickel.sh. That is the safety net.
 D=/mnt/onboard/.adds/folio
 R=/tmp/folio
 
@@ -15,6 +18,16 @@ if [ "$0" != "$R/folio.sh" ]; then
     exec "$R/folio.sh" "$@"
 fi
 
+# Take --boot out of the arguments; everything else goes to the binary untouched.
+BOOT=0
+N=$#
+while [ "$N" -gt 0 ]; do
+    A=$1
+    shift
+    N=$((N - 1))
+    if [ "$A" = "--boot" ]; then BOOT=1; else set -- "$@" "$A"; fi
+done
+
 cd "$D" || exit 1
 
 # Safety net while Folio is young: if it is still running after this many
@@ -26,44 +39,45 @@ WATCHDOG_SECS=0
 LOG="$R/folio.log"
 [ -s "$LOG" ] && cat "$LOG" >> folio.log
 : > "$LOG"
-echo "=== launch $(date)" >> "$LOG"
+echo "=== launch $(date) boot=$BOOT" >> "$LOG"
 export FOLIO_LOG_SRC="$LOG" FOLIO_LOG_DEST="$D/folio.log"
 
-# One-off hardware survey for the sleep / light / battery work (remove later).
-if [ ! -e probe2.log ]; then
-    {
-        echo "=== /sys/power";            ls -l /sys/power; for f in /sys/power/*; do [ -f "$f" ] && echo "$f: $(cat "$f" 2>&1)"; done
-        echo "=== backlight";             ls -l /sys/class/backlight/ 2>&1
-        for d in /sys/class/backlight/*; do echo "-- $d"; ls "$d"; for f in brightness actual_brightness max_brightness color; do [ -e "$d/$f" ] && echo "$f: $(cat "$d/$f" 2>&1)"; done; done
-        echo "=== leds";                  ls /sys/class/leds/ 2>&1
-        echo "=== power_supply";          ls /sys/class/power_supply/ 2>&1
-        for d in /sys/class/power_supply/*; do echo "-- $d"; cat "$d/uevent" 2>&1; done
-        echo "=== rtc";                   ls /sys/class/rtc/ 2>&1; cat /sys/class/rtc/rtc0/wakealarm 2>&1; date; hwclock 2>&1
-        echo "=== input by-path";         ls -l /dev/input/by-path 2>&1
-        echo "=== ntx / hall";            ls /sys/devices/platform/ 2>&1 | head -80
-        echo "=== rcS";                   cat /etc/init.d/rcS 2>&1
-        echo "=== inittab";               cat /etc/inittab 2>&1
-        echo "=== init.d";                ls -l /etc/init.d/ 2>&1
-        echo "=== usb gadget";            ls /sys/kernel/config/usb_gadget/ 2>&1; ls /sys/class/udc/ 2>&1; lsmod 2>&1; ls /drivers/*/usb/gadget 2>&1; ls /drivers/* 2>&1 | head -60
-        echo "=== partitions";            cat /proc/partitions; cat /proc/cmdline
-        echo "=== busybox applets";       busybox 2>&1 | tail -40
-        echo "=== watchdog";              ls -l /dev/watchdog* 2>&1; for p in /proc/[0-9]*; do ls -l "$p/fd" 2>/dev/null | grep -q watchdog && echo "watchdog open by $p $(cat "$p/cmdline" | tr '\0' ' ')"; done
-        echo "=== rcK";                   cat /etc/init.d/rcK 2>&1
-        echo "=== other init scripts";    for f in /etc/init.d/*; do case "$f" in */rcS|*/rcK) ;; *) echo "##### $f"; cat "$f" 2>&1;; esac; done
-        echo "=== kobo launchers";        for f in /usr/local/Kobo/*.sh /sbin/kobo_getty.sh; do echo "##### $f"; cat "$f" 2>&1; done
-        echo "=== udev rules";            ls -l /etc/udev/rules.d/ /lib/udev/rules.d/ 2>&1; for f in /etc/udev/rules.d/*; do echo "##### $f"; cat "$f" 2>&1; done
-        echo "=== udev helper scripts";   ls -l /lib/udev/ /usr/local/Kobo/udev/ 2>&1; for f in /usr/local/Kobo/udev/*; do echo "##### $f"; cat "$f" 2>&1; done
-        echo "=== boot counters / env";   ls /sbin /usr/sbin /usr/bin /bin 2>&1 | grep -iE "boot|fw_|ntx|hwconfig|recovery"; fw_printenv 2>&1 | head -60
-        echo "=== rootfs space";          df -h 2>&1; ls -la / /usr/local /usr/local/Kobo 2>&1 | head -120
-        echo "=== ssh flag";              ls -la /mnt/onboard/.kobo/ssh-* /etc/dropbear /usr/sbin/dropbear /usr/bin/dropbear* 2>&1
-        echo "=== localtime";             ls -l /etc/localtime 2>&1; echo "TZ=$TZ"
-        echo "=== hardware status fifo";  ls -l /tmp/nickel-hardware-status /tmp 2>&1
-    } > probe2.log 2>&1
+# Install / uninstall of the boot gate, triggered by an empty flag file made over USB. Menu
+# launches only, and before Nickel is killed so the screen still works if anything goes wrong.
+# The flag is deleted whatever the outcome, so a failure never repeats on every launch.
+run_boot_job() {
+    JOB=$1
+    FLAG="$D/$JOB"
+    [ -e "$FLAG" ] || return 0
+    OUT="$R/$JOB.out"
+    echo "=== $JOB requested $(date)" >> "$LOG"
+    mkdir -p "$R/boot"
+    if cp "$D"/boot/*.sh "$R/boot/" 2>> "$LOG"; then
+        sh "$R/boot/$JOB.sh" > "$OUT" 2>&1
+        echo "=== $JOB.sh exited with $?" >> "$OUT"
+    else
+        echo "$JOB: could not copy $D/boot/*.sh to $R/boot" > "$OUT"
+    fi
+    cat "$OUT" >> "$LOG"
+    cat "$OUT" >> "$D/boot-install.log"
+    rm -f "$FLAG"
+}
+if [ "$BOOT" = 0 ]; then
+    run_boot_job install-boot
+    run_boot_job uninstall-boot
 fi
 
 sync
 killall -TERM nickel hindenburg sickel fickel adobehost foxitpdf iink dhcpcd-dbus dhcpcd fmon > /dev/null 2>&1
-sleep 1
+if [ "$BOOT" = 1 ]; then
+    # rcS started the boot animation and only Nickel stops it. Kill it before Folio draws, or
+    # it keeps drawing over us. Same as Nickel does (SIGKILL, by script name); a showpic it
+    # already started finishes within a fraction of a second.
+    killall -KILL on-animator.sh > /dev/null 2>&1
+    usleep 300000
+else
+    sleep 1
+fi
 
 if [ "$WATCHDOG_SECS" -gt 0 ]; then
     ( sleep "$WATCHDOG_SECS"; killall -TERM folio 2>/dev/null ) &
@@ -81,8 +95,10 @@ else
 fi
 cd "$RUN" || exit 1
 
+[ "$BOOT" = 1 ] && set -- --boot "$@"
 LIBC_FATAL_STDERR_=1 "$RUN/folio" --root /mnt/onboard --state-dir "$D" --fonts-dir "$D/fonts" "$@" >> "$LOG" 2>&1
-echo "=== folio exited with $?" >> "$LOG"
+RC=$?
+echo "=== folio exited with $RC" >> "$LOG"
 
 [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null
 
@@ -90,6 +106,14 @@ echo "=== folio exited with $?" >> "$LOG"
 if ! grep -q ' /mnt/onboard ' /proc/mounts && [ -e "$R/usb-disable.sh" ]; then
     echo "=== /mnt/onboard not mounted at exit, running usb-disable.sh" >> "$LOG"
     sh "$R/usb-disable.sh" >> "$LOG" 2>&1
+fi
+
+# Folio ended by itself (0 = Kobo button, 42 = finger held at boot), so this boot reached
+# Kobo's software: it was not a crash or hang loop. Clear the gate's counter (the gate counts
+# an attempt before launching; only a hang or crash before this point should leave it set).
+if [ "$BOOT" = 1 ] && { [ "$RC" = 0 ] || [ "$RC" = 42 ]; }; then
+    echo "=== boot: clean exit, clearing boot-count" >> "$LOG"
+    echo 0 > "$D/boot-count.tmp" && mv "$D/boot-count.tmp" "$D/boot-count"
 fi
 
 # Append the log to the partition (it is mounted again by now).

@@ -281,7 +281,8 @@ impl ReaderView {
         let w = ctx.w();
         ctx.canvas.fill_rect(0, 0, w, OVERLAY_H, WHITE);
         ctx.canvas.hline(0, OVERLAY_H - 4, w, 4, BLACK);
-        for (r, label) in self.buttons(ctx).into_iter().zip(["Library", "Contents", "Aa", "Exit"]) {
+        let exit = ctx.exit_label();
+        for (r, label) in self.buttons(ctx).into_iter().zip(["Library", "Contents", "Aa", exit]) {
             ctx.button(r, label);
         }
         let st = ctx.status();

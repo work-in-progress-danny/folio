@@ -334,3 +334,66 @@ impl Input for KoboInput {
         }
     }
 }
+
+/// Boot-time escape hatch: is a finger on the touch screen now, or does one touch it within
+/// `ms` milliseconds? Deliberately raw and separate from `KoboInput` (no mapping, no gestures).
+/// Counts as "down": the kernel's current BTN_TOUCH state (EVIOCGKEY, which also sees a finger
+/// that was already resting before we opened the device), or any BTN_TOUCH press, tracking id
+/// >= 0 or position report. Any error means "no": a broken check must never block Folio.
+pub fn finger_down_within(ms: u64) -> bool {
+    const EVIOCGKEY_96: u32 = 0x8060_4518; // _IOR('E', 0x18, 96 bytes) = key state bitmap
+    let touch = match OpenOptions::new().read(true).open(TOUCH_DEV) {
+        Ok(f) => f,
+        Err(e) => {
+            log!("boot touch check: open {TOUCH_DEV}: {e}");
+            return false;
+        }
+    };
+    let mut keys = [0u8; 96];
+    // SAFETY: buffer is 96 bytes, as encoded in the request number.
+    let r = unsafe { libc::ioctl(touch.as_raw_fd(), EVIOCGKEY_96 as _, keys.as_mut_ptr()) };
+    if r >= 0 && keys[BTN_TOUCH as usize / 8] & (1 << (BTN_TOUCH % 8)) != 0 {
+        log!("boot touch check: BTN_TOUCH already down");
+        return true;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+    let mut buf = [0u8; 16 * 32];
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as i32;
+        if left <= 0 {
+            return false;
+        }
+        let mut fds = [libc::pollfd { fd: touch.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
+        // SAFETY: fds is a valid array of 1 pollfd.
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), 1, left) };
+        if r < 0 {
+            if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return false;
+        }
+        if r == 0 {
+            return false;
+        }
+        // Only read after poll() said ready: the device is open blocking.
+        let n = match (&touch).read(&mut buf) {
+            Ok(n) => n,
+            Err(_) => return false,
+        };
+        for ev in buf[..n - n % 16].chunks_exact(16) {
+            let ty = u16::from_ne_bytes([ev[8], ev[9]]);
+            let code = u16::from_ne_bytes([ev[10], ev[11]]);
+            let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);
+            let down = match (ty, code) {
+                (EV_KEY, BTN_TOUCH) => value == 1,
+                (EV_ABS, ABS_MT_TRACKING_ID) => value >= 0,
+                (EV_ABS, ABS_MT_POSITION_X | ABS_MT_POSITION_Y | ABS_X | ABS_Y) => true,
+                _ => false,
+            };
+            if down {
+                log!("boot touch check: finger down (type={ty} code={code:#x} value={value})");
+                return true;
+            }
+        }
+    }
+}

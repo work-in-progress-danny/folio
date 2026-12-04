@@ -39,6 +39,7 @@ struct Args {
     script: Option<String>,
     dump_toc: Option<PathBuf>,
     fake_usb_fail: bool,
+    boot: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -53,6 +54,7 @@ fn parse_args() -> Result<Args, String> {
         script: None,
         dump_toc: None,
         fake_usb_fail: false,
+        boot: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -66,6 +68,7 @@ fn parse_args() -> Result<Args, String> {
             "--png" => a.png = Some(val("--png")?.into()),
             "--no-png" => a.no_png = true,
             "--fake-usb-fail" => a.fake_usb_fail = true,
+            "--boot" => a.boot = true,
             "--script" => a.script = Some(val("--script")?),
             "--dump-toc" => a.dump_toc = Some(val("--dump-toc")?.into()),
             other => return Err(format!("unknown argument {other:?}")),
@@ -112,6 +115,41 @@ fn device_hw() -> Box<dyn Hw> {
     Box::new(hw::fake::FakeHw::new())
 }
 
+/// Exit status for "a finger was held at boot": the launcher starts Kobo's software, like
+/// after any other exit.
+const EXIT_BOOT_HELD: i32 = 42;
+/// How long boot mode watches the touch screen before drawing anything.
+#[cfg(target_os = "linux")]
+const BOOT_HOLD_WINDOW_MS: u64 = 1500;
+
+/// Host stand-in for the touch wait: a script whose first token is `hold` simulates a held finger.
+fn script_holds(script: Option<&str>) -> bool {
+    script.and_then(|s| s.split(';').next()).is_some_and(|t| t.trim().eq_ignore_ascii_case("hold"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::script_holds;
+
+    #[test]
+    fn hold_is_first_token_only() {
+        assert!(script_holds(Some("hold")));
+        assert!(script_holds(Some(" HOLD ;tick")));
+        assert!(!script_holds(Some("tick;hold")));
+        assert!(!script_holds(None));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn finger_held() -> bool {
+    input::kobo::finger_down_within(BOOT_HOLD_WINDOW_MS)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn finger_held() -> bool {
+    false
+}
+
 fn main() {
     log::ms();
     let args = parse_args().unwrap_or_else(|e| fail(e));
@@ -127,6 +165,17 @@ fn main() {
     });
     if let Err(e) = std::fs::create_dir_all(&state_dir) {
         log!("state dir {}: {e}", state_dir.display());
+    }
+
+    if args.boot {
+        // Before anything is drawn: hold a finger on the screen while booting to get Kobo.
+        let host = args.png.is_some() || args.no_png;
+        let held = if host { script_holds(args.script.as_deref()) } else { finger_held() };
+        if held {
+            log!("boot: finger held, exiting {EXIT_BOOT_HELD} so Kobo starts");
+            std::process::exit(EXIT_BOOT_HELD);
+        }
+        log!("boot: no finger held");
     }
 
     let fake_usb: usb::FakeShared = Default::default();
@@ -168,7 +217,9 @@ fn main() {
         device_usb(&exe_dir)
     };
     let mut hw: Box<dyn Hw> = if args.png.is_some() || args.no_png { Box::new(hw::fake::FakeHw::from_env()) } else { device_hw() };
-    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb, hw.as_mut()).run(book);
+    let mut app = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb, hw.as_mut());
+    app.set_boot(args.boot);
+    let code = app.run(book);
     log!("exiting with {code}");
     std::process::exit(code);
 }

@@ -11,6 +11,9 @@ F="$K/.adds/folio"
 mkdir -p "$F"
 cp -X target/armv7-unknown-linux-musleabihf/release/folio "$F/folio"
 cp -X device/folio.sh device/nickel.sh device/usb-enable.sh device/usb-disable.sh "$F/"
+# Boot gate, installer and uninstaller (folio.sh runs them from here when a flag file asks).
+mkdir -p "$F/boot"
+cp -X device/boot/* "$F/boot/"
 cp -X device/nm-folio "$K/.adds/nm/folio"
 # Candidate reading fonts, selectable inside Folio.
 mkdir -p "$F/fonts"
@@ -18,6 +21,6 @@ cp -RX device/fonts/ "$F/fonts/"
 find "$F/fonts" -name '._*' -delete
 # Leftovers from the dropped Wi-Fi shell experiment.
 rm -f "$F/ssh.sh" "$F/ssh.log" "$F/authorized_keys" "$K/.adds/koreader/settings/SSH/authorized_keys"
-rm -f "$F"/._* "$K/.adds/nm/._folio"
+rm -f "$F"/._* "$F"/boot/._* "$K/.adds/nm/._folio"
 sync
 echo "Deployed. Eject the Kobo, then tap More > Folio."
