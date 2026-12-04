@@ -1,4 +1,4 @@
-//! Text settings: size, line spacing and the font list.
+//! Text settings: size, line spacing, frontlight, auto sleep and the font list.
 
 use crate::display::Refresh;
 use crate::gfx::Face;
@@ -8,10 +8,9 @@ use crate::ui::*;
 const HEADER_H: i32 = 134;
 const CTRL_H: i32 = 150;
 const CTRL_W: i32 = 200;
+/// Top of the first adjust row and the distance between rows.
 const SIZE_Y: i32 = 150;
-const LINE_Y: i32 = 320;
-const LIST_LABEL_BASE: i32 = 512;
-const LIST_Y: i32 = 520;
+const ROW_PITCH: i32 = 170;
 const ROW_H: i32 = 136;
 const FOOTER_H: i32 = 100;
 const MINUS_X: i32 = 300;
@@ -25,8 +24,37 @@ pub struct SettingsView {
     selected: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Size,
+    Spacing,
+    Light,
+    Warmth,
+    Sleep,
+}
+
+/// The adjust rows shown, top to bottom (no warmth row without a warm/cold mixer).
+fn rows(ctx: &Ctx) -> Vec<Row> {
+    let mut v = vec![Row::Size, Row::Spacing, Row::Light];
+    if ctx.hw.has_warmth() {
+        v.push(Row::Warmth);
+    }
+    v.push(Row::Sleep);
+    v
+}
+
+fn row_y(i: usize) -> i32 {
+    SIZE_Y + i as i32 * ROW_PITCH
+}
+
+/// Top of the font list: below the adjust rows.
+fn list_y(ctx: &Ctx) -> i32 {
+    row_y(rows(ctx).len()) - ROW_PITCH + CTRL_H + 50
+}
+
+/// Rows per page shrink as adjust rows are added; the touch targets keep their size.
 fn rows_per_page(ctx: &Ctx) -> usize {
-    ((ctx.h() - FOOTER_H - LIST_Y) / ROW_H).max(1) as usize
+    ((ctx.h() - FOOTER_H - list_y(ctx)) / ROW_H).max(1) as usize
 }
 
 fn minus_rect(y: i32) -> (i32, i32, i32, i32) {
@@ -75,17 +103,25 @@ impl SettingsView {
         ctx.button(exit_rect(w), "Done");
         ctx.canvas.hline(MARGIN, HEADER_H - 6, w - 2 * MARGIN, 2, BLACK);
 
-        let (size, line) = (ctx.settings.size.to_string(), ctx.settings.line_label());
-        self.adjust_row(ctx, SIZE_Y, "Size", &size);
-        self.adjust_row(ctx, LINE_Y, "Spacing", &line);
-        ctx.canvas.hline(MARGIN, LIST_LABEL_BASE - 30, w - 2 * MARGIN, 2, BLACK);
-        ctx.text(Face::Regular, 28.0, MARGIN as f32, LIST_LABEL_BASE, "FONT");
+        for (i, row) in rows(ctx).into_iter().enumerate() {
+            let (label, value) = match row {
+                Row::Size => ("Size", ctx.settings.size.to_string()),
+                Row::Spacing => ("Spacing", ctx.settings.line_label()),
+                Row::Light => ("Light", ctx.settings.light.to_string()),
+                Row::Warmth => ("Warmth", ctx.settings.warmth.to_string()),
+                Row::Sleep => ("Auto sleep", ctx.settings.auto_sleep_label()),
+            };
+            self.adjust_row(ctx, row_y(i), label, &value);
+        }
+        let list_y = list_y(ctx);
+        ctx.canvas.hline(MARGIN, list_y - 38, w - 2 * MARGIN, 2, BLACK);
+        ctx.text(Face::Regular, 28.0, MARGIN as f32, list_y - 8, "FONT");
 
         let per = rows_per_page(ctx);
         let n = ctx.fonts.catalog().len();
         let max_w = (w - 2 * MARGIN - BOX - 40) as f32;
         for (row, i) in (self.page * per..n.min((self.page + 1) * per)).enumerate() {
-            let y = LIST_Y + row as i32 * ROW_H;
+            let y = list_y + row as i32 * ROW_H;
             let name = ctx.fonts.catalog()[i].name.clone();
             let face = ctx.fonts.sample_face(i);
             let t = ctx.truncate(face, 38.0, &name, max_w);
@@ -113,15 +149,32 @@ impl SettingsView {
         ctx.text_centered(Face::Regular, 30.0, 0, w, fb, &format!("page {} of {}", self.page + 1, np));
     }
 
-    fn redraw(&self, ctx: &mut Ctx) {
+    fn redraw_page(&self, ctx: &mut Ctx) {
         self.render(ctx);
         ctx.present_all(Refresh::Page);
+    }
+
+    /// Step one setting; frontlight changes reach the hardware immediately.
+    fn adjust(&self, ctx: &mut Ctx, row: Row, up: bool) {
+        match row {
+            Row::Size => ctx.settings.change_size(up),
+            Row::Spacing => ctx.settings.change_line(up),
+            Row::Light => {
+                ctx.settings.change_light(up);
+                ctx.hw.set_brightness(ctx.settings.light);
+            }
+            Row::Warmth => {
+                ctx.settings.change_warmth(up);
+                ctx.hw.set_warmth(ctx.settings.warmth);
+            }
+            Row::Sleep => ctx.settings.change_auto_sleep(up),
+        }
     }
 
     fn turn_to(&mut self, ctx: &mut Ctx, page: usize) {
         if page != self.page {
             self.page = page;
-            self.redraw(ctx);
+            self.redraw_page(ctx);
         }
     }
 
@@ -152,10 +205,16 @@ impl View for SettingsView {
         ctx.present_all(Refresh::Full);
     }
 
+    fn redraw(&mut self, ctx: &mut Ctx) {
+        // Not `enter`: keep the family picked but not yet applied.
+        self.render(ctx);
+        ctx.present_all(Refresh::Full);
+    }
+
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
-            Event::Quit | Event::Power => Action::Exit,
-            Event::Tick => Action::None,
+            Event::Quit => Action::Exit,
+            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
             Event::SwipeLeft => {
                 self.next(ctx);
                 Action::None
@@ -173,14 +232,17 @@ impl View for SettingsView {
                     return self.done(ctx);
                 }
                 let mut changed = true;
-                if hit(minus_rect(SIZE_Y), x, y) {
-                    ctx.settings.change_size(false);
-                } else if hit(plus_rect(SIZE_Y), x, y) {
-                    ctx.settings.change_size(true);
-                } else if hit(minus_rect(LINE_Y), x, y) {
-                    ctx.settings.change_line(false);
-                } else if hit(plus_rect(LINE_Y), x, y) {
-                    ctx.settings.change_line(true);
+                let pressed = rows(ctx).into_iter().enumerate().find_map(|(i, row)| {
+                    if hit(minus_rect(row_y(i)), x, y) {
+                        Some((row, false))
+                    } else if hit(plus_rect(row_y(i)), x, y) {
+                        Some((row, true))
+                    } else {
+                        None
+                    }
+                });
+                if let Some((row, up)) = pressed {
+                    self.adjust(ctx, row, up);
                 } else if y >= ctx.h() - FOOTER_H {
                     if x < ctx.w() / 3 {
                         self.prev(ctx);
@@ -188,11 +250,11 @@ impl View for SettingsView {
                         self.next(ctx);
                     }
                     changed = false;
-                } else if y >= LIST_Y {
-                    let per = rows_per_page(ctx);
-                    let i = self.page * per + ((y - LIST_Y) / ROW_H) as usize;
+                } else if y >= list_y(ctx) {
+                    let (per, top) = (rows_per_page(ctx), list_y(ctx));
+                    let i = self.page * per + ((y - top) / ROW_H) as usize;
                     match ctx.fonts.catalog().get(i).map(|s| s.name.clone()) {
-                        Some(name) if (y - LIST_Y) / ROW_H < per as i32 => {
+                        Some(name) if (y - top) / ROW_H < per as i32 => {
                             // Not persisted: the `--font-dir` family exists only for this run.
                             if !name.ends_with("(--font-dir)") {
                                 ctx.settings.font = name.clone();
@@ -206,7 +268,7 @@ impl View for SettingsView {
                 }
                 if changed {
                     ctx.settings.save();
-                    self.redraw(ctx);
+                    self.redraw_page(ctx);
                 }
                 Action::None
             }

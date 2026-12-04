@@ -2,15 +2,17 @@
 
 use crate::display::Display;
 use crate::gfx::{Canvas, Face, Fonts};
+use crate::hw::Hw;
 use crate::input::{Event, Input};
 use crate::library_view::LibraryView;
+use crate::power::{self, Intercept};
 use crate::reader_view::ReaderView;
 use crate::settings::Settings;
 use crate::settings_view::SettingsView;
 use crate::state::State;
 use crate::ui::*;
 use crate::usb::Usb;
-use crate::usb_flow::UsbFlow;
+use crate::usb_flow::{Mode, UsbFlow};
 use std::path::PathBuf;
 
 /// Shown when a book cannot be opened; any tap goes back to the library.
@@ -44,8 +46,8 @@ impl View for ErrorView {
 
     fn event(&mut self, ev: Event, _ctx: &mut Ctx) -> Action {
         match ev {
-            Event::Quit | Event::Power => Action::Exit,
-            Event::Tick => Action::None,
+            Event::Quit => Action::Exit,
+            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
             Event::Tap { .. } | Event::SwipeLeft | Event::SwipeRight => Action::ToLibrary,
             Event::SwipeUp | Event::SwipeDown => Action::None,
         }
@@ -69,11 +71,16 @@ impl<'a> App<'a> {
         root: PathBuf,
         state_dir: PathBuf,
         usb: Box<dyn Usb>,
+        hw: &'a mut dyn Hw,
     ) -> App<'a> {
         let (w, h) = display.size();
         let state = State::load(&state_dir);
         let settings = Settings::load(&state_dir);
-        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, settings, root, state_dir };
+        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, settings, root, state_dir, hw };
+        ctx.hw.set_brightness(ctx.settings.light);
+        if ctx.hw.has_warmth() {
+            ctx.hw.set_warmth(ctx.settings.warmth);
+        }
         App {
             ctx,
             input,
@@ -103,11 +110,36 @@ impl<'a> App<'a> {
         view.enter(&mut self.ctx);
         // The view that opened the settings, resumed when they close.
         let mut parent: Option<Box<dyn View>> = None;
+        let mut pm = power::Pm::new();
         loop {
             let ev = self.input.next_event();
-            log!("event {ev:?}");
+            if ev != Event::Tick {
+                log!("event {ev:?}");
+            }
             if ev == Event::Tick && self.usb_tick(&mut view, &mut parent) {
+                pm.reset_idle();
                 continue;
+            }
+            if self.uf.mode != Mode::Normal {
+                // USB prompt / transfer screens: never sleep here (the storage may be
+                // unmounted), and the power button and cover do nothing.
+                pm.reset_idle();
+                if matches!(ev, Event::Power | Event::CoverClosed | Event::CoverOpened) {
+                    continue;
+                }
+            } else {
+                match pm.filter(ev, &mut self.ctx, view.as_mut()) {
+                    Intercept::Swallow => continue,
+                    Intercept::Sleep => {
+                        let info = view.sleep_info().or_else(|| parent.as_ref().and_then(|p| p.sleep_info()));
+                        if power::sleep(&mut self.ctx, &mut *self.input, view.as_mut(), info) {
+                            return 0;
+                        }
+                        pm.reset_idle();
+                        continue;
+                    }
+                    Intercept::Forward => {}
+                }
             }
             let next: Box<dyn View> = match view.event(ev, &mut self.ctx) {
                 Action::None => continue,

@@ -230,6 +230,7 @@ mod tests {
         let mut display = NullDisplay::new((1072, 1448));
         let mut input = ScriptInput::parse(script, Some(shared.clone())).unwrap();
         let fonts = gfx::Fonts::new(gfx::discover(&dir.join("nofonts")), gfx::BUILTIN_NAME).unwrap();
+        let mut hw = crate::hw::fake::FakeHw::new();
         let mut app = App::new(
             &mut display,
             &mut input,
@@ -237,6 +238,7 @@ mod tests {
             dir.join("root"),
             dir.join("state"),
             Box::new(FakeUsb { shared: shared.clone() }),
+            &mut hw,
         );
         let code = app.run(None);
         let trace = std::mem::take(&mut app.trace);

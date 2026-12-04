@@ -8,9 +8,11 @@ mod display;
 mod doc;
 mod epub;
 mod gfx;
+mod hw;
 mod input;
 mod library;
 mod library_view;
+mod power;
 mod reader_view;
 mod settings;
 mod settings_view;
@@ -22,6 +24,7 @@ mod usb_flow;
 mod usb_view;
 
 use display::Display;
+use hw::Hw;
 use input::Input;
 use std::path::PathBuf;
 
@@ -99,6 +102,16 @@ fn device_usb(_exe_dir: &std::path::Path) -> Box<dyn usb::Usb> {
     unreachable!("device_backends already failed on this OS")
 }
 
+#[cfg(target_os = "linux")]
+fn device_hw() -> Box<dyn Hw> {
+    Box::new(hw::kobo::KoboHw::new())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn device_hw() -> Box<dyn Hw> {
+    Box::new(hw::fake::FakeHw::new())
+}
+
 fn main() {
     log::ms();
     let args = parse_args().unwrap_or_else(|e| fail(e));
@@ -154,7 +167,8 @@ fn main() {
     } else {
         device_usb(&exe_dir)
     };
-    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb).run(book);
+    let mut hw: Box<dyn Hw> = if args.png.is_some() || args.no_png { Box::new(hw::fake::FakeHw::from_env()) } else { device_hw() };
+    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb, hw.as_mut()).run(book);
     log!("exiting with {code}");
     std::process::exit(code);
 }

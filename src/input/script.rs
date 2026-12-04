@@ -1,5 +1,5 @@
 //! Host backend: events from a `--script` string such as
-//! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;tick;next:5` (`next:N` = N next-page taps).
+//! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;tick;coverclose;coveropen;next:5` (`next:N` = N next-page taps).
 //! `usbplug`, `usbunplug` and `usbeject` change the fake USB state (see `crate::usb`) and then
 //! yield a `Tick`, so the app polls it.
 
@@ -34,6 +34,8 @@ impl ScriptInput {
                 "swipeup" => Item::Ev(Event::SwipeUp),
                 "swipedown" => Item::Ev(Event::SwipeDown),
                 "power" => Item::Ev(Event::Power),
+                "coverclose" => Item::Ev(Event::CoverClosed),
+                "coveropen" => Item::Ev(Event::CoverOpened),
                 "tick" => Item::Ev(Event::Tick),
                 "quit" => Item::Ev(Event::Quit),
                 "usbplug" => Item::Plug(true),

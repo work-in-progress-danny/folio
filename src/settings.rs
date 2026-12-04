@@ -11,6 +11,12 @@ pub const LH_MIN: u32 = 120;
 pub const LH_MAX: u32 = 180;
 pub const LH_STEP: u32 = 5;
 pub const LH_DEFAULT: u32 = 145;
+pub const LIGHT_STEP: u32 = 5;
+pub const LIGHT_DEFAULT: u32 = 20;
+pub const WARMTH_DEFAULT: u32 = 0;
+/// Selectable idle times before auto sleep, in minutes (0 = never).
+pub const AUTO_SLEEP_CHOICES: [u32; 5] = [0, 5, 10, 15, 30];
+pub const AUTO_SLEEP_DEFAULT: u32 = 10;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -20,9 +26,21 @@ pub struct Settings {
     pub size: u32,
     /// Line height in hundredths of the text size.
     pub line_x100: u32,
+    /// Frontlight brightness 0-100.
+    pub light: u32,
+    /// Frontlight warmth 0-100.
+    pub warmth: u32,
+    /// Minutes without touch before sleeping; 0 = never.
+    pub auto_sleep_min: u32,
+    /// Show the time in the reader footer centre.
+    pub footer_clock: bool,
     /// Unknown keys, preserved on save.
     extra: Vec<(String, String)>,
     file: PathBuf,
+}
+
+fn nearest_choice(n: u32) -> u32 {
+    *AUTO_SLEEP_CHOICES.iter().min_by_key(|&&c| c.abs_diff(n)).unwrap()
 }
 
 fn snap(v: u32, min: u32, max: u32, step: u32) -> u32 {
@@ -36,6 +54,10 @@ impl Settings {
             font: String::new(),
             size: SIZE_DEFAULT,
             line_x100: LH_DEFAULT,
+            light: LIGHT_DEFAULT,
+            warmth: WARMTH_DEFAULT,
+            auto_sleep_min: AUTO_SLEEP_DEFAULT,
+            footer_clock: false,
             extra: Vec::new(),
             file: dir.join("settings.tsv"),
         }
@@ -68,6 +90,26 @@ impl Settings {
                         }
                     }
                 }
+                "light" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        self.light = snap(n, 0, 100, LIGHT_STEP);
+                    }
+                }
+                "warmth" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        self.warmth = snap(n, 0, 100, LIGHT_STEP);
+                    }
+                }
+                "auto_sleep_min" => {
+                    if let Ok(n) = v.parse::<u32>() {
+                        self.auto_sleep_min = nearest_choice(n);
+                    }
+                }
+                "footer_clock" => match v.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" | "yes" => self.footer_clock = true,
+                    "0" | "false" | "off" | "no" => self.footer_clock = false,
+                    _ => {}
+                },
                 _ if !k.is_empty() => self.extra.push((k.to_string(), v.to_string())),
                 _ => {}
             }
@@ -92,8 +134,37 @@ impl Settings {
         self.line_x100 = v.clamp(LH_MIN, LH_MAX);
     }
 
+    pub fn change_light(&mut self, up: bool) {
+        let v = if up { self.light + LIGHT_STEP } else { self.light.saturating_sub(LIGHT_STEP) };
+        self.light = v.min(100);
+    }
+
+    pub fn change_warmth(&mut self, up: bool) {
+        let v = if up { self.warmth + LIGHT_STEP } else { self.warmth.saturating_sub(LIGHT_STEP) };
+        self.warmth = v.min(100);
+    }
+
+    /// Step through `AUTO_SLEEP_CHOICES`, stopping at the ends.
+    pub fn change_auto_sleep(&mut self, up: bool) {
+        let i = AUTO_SLEEP_CHOICES.iter().position(|&c| c == self.auto_sleep_min).unwrap_or(0);
+        let i = if up { (i + 1).min(AUTO_SLEEP_CHOICES.len() - 1) } else { i.saturating_sub(1) };
+        self.auto_sleep_min = AUTO_SLEEP_CHOICES[i];
+    }
+
+    pub fn auto_sleep_label(&self) -> String {
+        if self.auto_sleep_min == 0 {
+            "Off".to_string()
+        } else {
+            format!("{} min", self.auto_sleep_min)
+        }
+    }
+
     fn to_text(&self) -> String {
         let mut t = format!("font\t{}\nsize\t{}\nline_height\t{:.2}\n", self.font, self.size, self.line_ratio());
+        t.push_str(&format!(
+            "light\t{}\nwarmth\t{}\nauto_sleep_min\t{}\nfooter_clock\t{}\n",
+            self.light, self.warmth, self.auto_sleep_min, self.footer_clock as u8
+        ));
         for (k, v) in &self.extra {
             t.push_str(&format!("{k}\t{v}\n"));
         }
@@ -181,6 +252,54 @@ mod tests {
         assert_eq!(back, s);
         assert_eq!((back.size, back.line_x100), (42, 140));
         assert!(std::fs::read_to_string(dir.join("settings.tsv")).unwrap().contains("future\tvalue"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn power_keys_defaults_and_parse() {
+        let s = parse("");
+        assert_eq!((s.light, s.warmth, s.auto_sleep_min, s.footer_clock), (20, 0, 10, false));
+        let s = parse("light\t47\nwarmth\t250\nauto_sleep_min\t14\nfooter_clock\ton\n");
+        assert_eq!((s.light, s.warmth, s.auto_sleep_min, s.footer_clock), (45, 100, 15, true));
+        let s = parse("light\tx\nauto_sleep_min\t-3\nfooter_clock\tmaybe\n");
+        assert_eq!((s.light, s.auto_sleep_min, s.footer_clock), (20, 10, false));
+    }
+
+    #[test]
+    fn power_keys_steps() {
+        let mut s = parse("");
+        for _ in 0..30 {
+            s.change_light(true);
+            s.change_warmth(true);
+            s.change_auto_sleep(true);
+        }
+        assert_eq!((s.light, s.warmth, s.auto_sleep_min), (100, 100, 30));
+        for _ in 0..30 {
+            s.change_light(false);
+            s.change_warmth(false);
+            s.change_auto_sleep(false);
+        }
+        assert_eq!((s.light, s.warmth, s.auto_sleep_min), (0, 0, 0));
+        assert_eq!(s.auto_sleep_label(), "Off");
+        s.change_auto_sleep(true);
+        assert_eq!(s.auto_sleep_label(), "5 min");
+    }
+
+    #[test]
+    fn power_keys_round_trip() {
+        let dir = std::env::temp_dir().join(format!("folio-settings-power-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Settings::defaults(&dir);
+        s.light = 65;
+        s.warmth = 35;
+        s.auto_sleep_min = 0;
+        s.footer_clock = true;
+        s.save();
+        let text = std::fs::read_to_string(dir.join("settings.tsv")).unwrap();
+        assert!(text.contains("light\t65\n") && text.contains("warmth\t35\n"));
+        assert!(text.contains("auto_sleep_min\t0\n") && text.contains("footer_clock\t1\n"));
+        let back = Settings::load(&dir);
+        assert_eq!(back, s);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -2,6 +2,7 @@
 
 use crate::display::{Display, Rect, Refresh};
 use crate::gfx::{Canvas, Face, Fonts};
+use crate::hw::Hw;
 use crate::input::Event;
 use crate::settings::Settings;
 use crate::state::State;
@@ -30,7 +31,19 @@ pub struct Ctx<'a> {
     pub settings: Settings,
     pub root: PathBuf,
     pub state_dir: PathBuf,
+    pub hw: &'a mut dyn Hw,
 }
+
+/// What the status line shows: "HH:MM \u{b7} NN%" plus a charging marker.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub text: String,
+    pub charging: bool,
+}
+
+pub const STATUS_PX: f32 = 28.0;
+const BOLT_W: i32 = 16;
+const BOLT_GAP: i32 = 10;
 
 impl Ctx<'_> {
     pub fn w(&self) -> i32 {
@@ -96,6 +109,43 @@ impl Ctx<'_> {
         out + ell
     }
 
+    /// Current clock as "HH:MM" ("--:--" when unavailable).
+    pub fn clock_text(&mut self) -> String {
+        match self.hw.local_time() {
+            Some((h, m)) => format!("{h:02}:{m:02}"),
+            None => "--:--".to_string(),
+        }
+    }
+
+    pub fn status(&mut self) -> Status {
+        let b = self.hw.battery();
+        let pct = b.percent.map_or("--".to_string(), |p| format!("{p}%"));
+        Status { text: format!("{} \u{b7} {pct}", self.clock_text()), charging: b.charging }
+    }
+
+    /// Width of `st` as drawn by `draw_status`.
+    pub fn status_width(&self, st: &Status) -> i32 {
+        let w = self.fonts.text_width(Face::Regular, STATUS_PX, &st.text).ceil() as i32;
+        if st.charging {
+            w + BOLT_GAP + BOLT_W
+        } else {
+            w
+        }
+    }
+
+    /// Draw the status line with its left edge at `x`: text, then a small lightning bolt
+    /// made of three rectangles when charging.
+    pub fn draw_status(&mut self, st: &Status, x: i32, baseline: i32) {
+        let tw = self.text(Face::Regular, STATUS_PX, x as f32, baseline, &st.text).ceil() as i32;
+        if st.charging {
+            let bx = x + tw + BOLT_GAP;
+            let top = baseline - 24;
+            self.canvas.fill_rect(bx + 7, top, 9, 10, BLACK);
+            self.canvas.fill_rect(bx + 2, top + 10, 14, 5, BLACK);
+            self.canvas.fill_rect(bx, top + 15, 9, 10, BLACK);
+        }
+    }
+
     /// Small black square at a tap (calibration).
     pub fn debug_tap(&mut self, x: i32, y: i32) {
         const S: i32 = 12;
@@ -138,6 +188,21 @@ pub trait View {
     /// Draw and present the first frame (Full refresh).
     fn enter(&mut self, ctx: &mut Ctx);
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action;
+    /// Roughly once a minute while idle: if the visible status text changed, redraw
+    /// just that area (partial refresh) and return true.
+    fn tick(&mut self, _ctx: &mut Ctx) -> bool {
+        false
+    }
+    /// About to sleep: persist anything that must survive.
+    fn on_sleep(&mut self, _ctx: &mut Ctx) {}
+    /// (title, author) of the book this view shows, for the sleep screen.
+    fn sleep_info(&self) -> Option<(String, String)> {
+        None
+    }
+    /// Draw the current state again after waking (Full refresh).
+    fn redraw(&mut self, ctx: &mut Ctx) {
+        self.enter(ctx);
+    }
     /// Called when returning from the settings view (fonts or sizes may have changed).
     fn resume(&mut self, ctx: &mut Ctx) {
         self.enter(ctx);

@@ -1,4 +1,5 @@
-//! Kobo input: touch screen (event1) and power button (event2) via poll().
+//! Kobo input: touch screen (event1), power button (event2) and the sleep-cover
+//! hall sensor (event0) via poll().
 
 use super::{Event, Input};
 use std::collections::VecDeque;
@@ -8,6 +9,8 @@ use std::os::unix::io::AsRawFd;
 
 const TOUCH_DEV: &str = "/dev/input/event1";
 const POWER_DEV: &str = "/dev/input/event2";
+/// "gpio-keys" (sysfs ntx_event0): sleep cover / hall sensor.
+const COVER_DEV: &str = "/dev/input/event0";
 /// poll() timeout; when it elapses with no input, `Event::Tick` is returned.
 const TICK_MS: i32 = 1000;
 
@@ -16,6 +19,10 @@ const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const SYN_REPORT: u16 = 0;
 const KEY_POWER: u16 = 116;
+/// Sleep cover codes (KOReader device.lua event_map): KEY_H (35, set in event0's KEY bitmap
+/// in probe1.log) and KEY_F1 (59). Press = cover closed, release = cover opened.
+const KEY_COVER_H: u16 = 35;
+const KEY_COVER_F1: u16 = 59;
 const BTN_TOUCH: u16 = 0x14a;
 const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
@@ -40,6 +47,8 @@ struct Range {
 pub struct KoboInput {
     touch: File,
     power: File,
+    /// A missing hall sensor device only disables cover handling.
+    cover: Option<File>,
     screen: (u32, u32),
     /// Range of raw ABS_MT_POSITION_X.
     rx: Range,
@@ -75,6 +84,13 @@ impl KoboInput {
         let open = |p: &str| OpenOptions::new().read(true).open(p).map_err(|e| format!("open {p}: {e}"));
         let touch = open(TOUCH_DEV)?;
         let power = open(POWER_DEV)?;
+        let cover = match open(COVER_DEV) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                log!("{e} (sleep cover disabled)");
+                None
+            }
+        };
         // Fallback: assume raw ranges already equal pixel ranges (raw X spans
         // the screen height, raw Y the screen width, because axes are swapped).
         let rx = query_abs(&touch, ABS_MT_POSITION_X).unwrap_or(Range { min: 0, max: screen.1 as i32 - 1 });
@@ -82,6 +98,7 @@ impl KoboInput {
         Ok(KoboInput {
             touch,
             power,
+            cover,
             screen,
             rx,
             ry,
@@ -183,6 +200,48 @@ impl KoboInput {
 }
 
 impl Input for KoboInput {
+    fn discard_for(&mut self, ms: u64) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        let mut buf = [0u8; 16 * 32];
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now()).as_millis() as i32;
+            if left <= 0 {
+                break;
+            }
+            let mut fds = [
+                libc::pollfd { fd: self.touch.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.power.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                libc::pollfd { fd: self.cover.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+            ];
+            // SAFETY: fds is a valid array of 3 pollfd.
+            let r = unsafe { libc::poll(fds.as_mut_ptr(), 3, left) };
+            if r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+                break;
+            }
+            if r > 0 {
+                // Only read what poll() reported ready: the devices are opened blocking.
+                if fds[0].revents & libc::POLLIN != 0 {
+                    let _ = self.touch.read(&mut buf);
+                }
+                if fds[1].revents & libc::POLLIN != 0 {
+                    let _ = self.power.read(&mut buf);
+                }
+                if fds[2].revents & libc::POLLIN != 0 {
+                    if let Some(f) = self.cover.as_mut() {
+                        let _ = f.read(&mut buf);
+                    }
+                }
+            }
+        }
+        // Forget everything queued or half-parsed.
+        self.queue.clear();
+        self.down = false;
+        self.have_x = false;
+        self.have_y = false;
+        self.pos_dirty = false;
+        self.start = None;
+    }
+
     fn next_event(&mut self) -> Event {
         loop {
             if let Some(e) = self.queue.pop_front() {
@@ -191,9 +250,11 @@ impl Input for KoboInput {
             let mut fds = [
                 libc::pollfd { fd: self.touch.as_raw_fd(), events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: self.power.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+                // A negative fd is ignored by poll().
+                libc::pollfd { fd: self.cover.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             ];
-            // SAFETY: fds is a valid array of 2 pollfd.
-            let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, TICK_MS) };
+            // SAFETY: fds is a valid array of 3 pollfd.
+            let r = unsafe { libc::poll(fds.as_mut_ptr(), 3, TICK_MS) };
             if r == 0 {
                 return Event::Tick;
             }
@@ -242,6 +303,32 @@ impl Input for KoboInput {
                         log!("power read failed: {e}");
                         return Event::Quit;
                     }
+                }
+            }
+            if fds[2].revents & libc::POLLIN != 0 {
+                let res = self.cover.as_mut().map(|f| f.read(&mut buf));
+                match res {
+                    Some(Ok(n)) if n >= 16 => {
+                        for ev in buf[..n - n % 16].chunks_exact(16) {
+                            self.log_raw("cover", ev);
+                            let ty = u16::from_ne_bytes([ev[8], ev[9]]);
+                            let code = u16::from_ne_bytes([ev[10], ev[11]]);
+                            let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);
+                            if ty == EV_KEY && (code == KEY_COVER_H || code == KEY_COVER_F1) {
+                                match value {
+                                    1 => self.queue.push_back(Event::CoverClosed),
+                                    0 => self.queue.push_back(Event::CoverOpened),
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    Some(Err(e)) => {
+                        // Not fatal: carry on without the hall sensor.
+                        log!("cover read failed: {e} (sleep cover disabled)");
+                        self.cover = None;
+                    }
+                    _ => {}
                 }
             }
         }
