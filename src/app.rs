@@ -9,6 +9,8 @@ use crate::settings::Settings;
 use crate::settings_view::SettingsView;
 use crate::state::State;
 use crate::ui::*;
+use crate::usb::Usb;
+use crate::usb_flow::UsbFlow;
 use std::path::PathBuf;
 
 /// Shown when a book cannot be opened; any tap goes back to the library.
@@ -51,8 +53,12 @@ impl View for ErrorView {
 }
 
 pub struct App<'a> {
-    ctx: Ctx<'a>,
+    pub(crate) ctx: Ctx<'a>,
     input: &'a mut dyn Input,
+    pub(crate) usb: Box<dyn Usb>,
+    pub(crate) uf: UsbFlow,
+    #[cfg(test)]
+    pub trace: Vec<&'static str>,
 }
 
 impl<'a> App<'a> {
@@ -62,12 +68,20 @@ impl<'a> App<'a> {
         fonts: Fonts,
         root: PathBuf,
         state_dir: PathBuf,
+        usb: Box<dyn Usb>,
     ) -> App<'a> {
         let (w, h) = display.size();
         let state = State::load(&state_dir);
         let settings = Settings::load(&state_dir);
         let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, settings, root, state_dir };
-        App { ctx, input }
+        App {
+            ctx,
+            input,
+            usb,
+            uf: UsbFlow::new(),
+            #[cfg(test)]
+            trace: Vec::new(),
+        }
     }
 
     fn open_book(&mut self, path: &std::path::Path) -> Box<dyn View> {
@@ -92,6 +106,9 @@ impl<'a> App<'a> {
         loop {
             let ev = self.input.next_event();
             log!("event {ev:?}");
+            if ev == Event::Tick && self.usb_tick(&mut view, &mut parent) {
+                continue;
+            }
             let next: Box<dyn View> = match view.event(ev, &mut self.ctx) {
                 Action::None => continue,
                 Action::Exit => return 0,
@@ -108,6 +125,10 @@ impl<'a> App<'a> {
                         view = p;
                         view.resume(&mut self.ctx);
                     }
+                    continue;
+                }
+                a @ (Action::OpenUsb | Action::UsbTransfer | Action::UsbDismiss | Action::UsbDisconnect | Action::UsbRetry) => {
+                    self.usb_action(a, &mut view, &mut parent);
                     continue;
                 }
                 Action::OpenContents(cv) => {

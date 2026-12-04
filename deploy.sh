@@ -10,7 +10,7 @@ export COPYFILE_DISABLE=1
 F="$K/.adds/folio"
 mkdir -p "$F"
 cp -X target/armv7-unknown-linux-musleabihf/release/folio "$F/folio"
-cp -X device/folio.sh device/nickel.sh "$F/"
+cp -X device/folio.sh device/nickel.sh device/usb-enable.sh device/usb-disable.sh "$F/"
 cp -X device/nm-folio "$K/.adds/nm/folio"
 # Candidate reading fonts, selectable inside Folio.
 mkdir -p "$F/fonts"
