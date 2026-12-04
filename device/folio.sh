@@ -2,6 +2,19 @@
 # Folio launcher (run from NickelMenu): stop Kobo's software, run Folio
 # full-screen, then bring Kobo's software back when Folio exits.
 D=/mnt/onboard/.adds/folio
+R=/tmp/folio
+
+# Folio must not hold /mnt/onboard busy: USB transfer mode unmounts that partition. So this
+# script re-runs itself from tmpfs (a shell keeps its script file open), and Folio, its USB
+# scripts and its log live in /tmp/folio while it runs. Fonts, state and books are only
+# touched by path, never held open.
+if [ "$0" != "$R/folio.sh" ]; then
+    mkdir -p "$R" || exit 1
+    cp "$D/folio.sh" "$R/folio.sh" || exit 1
+    chmod 755 "$R/folio.sh"
+    exec "$R/folio.sh" "$@"
+fi
+
 cd "$D" || exit 1
 
 # Safety net while Folio is young: if it is still running after this many
@@ -9,7 +22,12 @@ cd "$D" || exit 1
 WATCHDOG_SECS=0
 
 [ -e folio.log ] && [ "$(stat -c '%s' folio.log)" -gt 262144 ] && mv folio.log folio.old.log
-echo "=== launch $(date)" >> folio.log
+# While running, the log is in tmpfs; it is appended to folio.log after remount and on exit.
+LOG="$R/folio.log"
+[ -s "$LOG" ] && cat "$LOG" >> folio.log
+: > "$LOG"
+echo "=== launch $(date)" >> "$LOG"
+export FOLIO_LOG_SRC="$LOG" FOLIO_LOG_DEST="$D/folio.log"
 
 # One-off hardware survey for the sleep / light / battery work (remove later).
 if [ ! -e probe2.log ]; then
@@ -41,10 +59,31 @@ if [ "$WATCHDOG_SECS" -gt 0 ]; then
     WATCHDOG_PID=$!
 fi
 
-LIBC_FATAL_STDERR_=1 ./folio "$@" >> folio.log 2>&1
-echo "=== folio exited with $?" >> folio.log
+# Run from tmpfs, with the working directory outside /mnt/onboard. If the copy fails (tmpfs
+# full), run in place: everything works except USB transfer, which then fails cleanly.
+RUN="$D"
+if cp "$D/folio" "$D/usb-enable.sh" "$D/usb-disable.sh" "$R/" 2>> "$LOG"; then
+    chmod 755 "$R/folio"
+    RUN="$R"
+else
+    echo "=== copy to $R failed, running from $D" >> "$LOG"
+fi
+cd "$RUN" || exit 1
+
+LIBC_FATAL_STDERR_=1 "$RUN/folio" --root /mnt/onboard --state-dir "$D" --fonts-dir "$D/fonts" "$@" >> "$LOG" 2>&1
+echo "=== folio exited with $?" >> "$LOG"
 
 [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null
+
+# If Folio died while the partition was exported, take the export down first.
+if ! grep -q ' /mnt/onboard ' /proc/mounts && [ -e "$R/usb-disable.sh" ]; then
+    echo "=== /mnt/onboard not mounted at exit, running usb-disable.sh" >> "$LOG"
+    sh "$R/usb-disable.sh" >> "$LOG" 2>&1
+fi
+
+# Append the log to the partition (it is mounted again by now).
+cd "$D" || exit 1
+cat "$LOG" >> folio.log && : > "$LOG"
 sync
 
 exec ./nickel.sh

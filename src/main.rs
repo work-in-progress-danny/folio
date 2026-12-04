@@ -17,6 +17,9 @@ mod settings_view;
 mod state;
 mod text;
 mod ui;
+mod usb;
+mod usb_flow;
+mod usb_view;
 
 use display::Display;
 use input::Input;
@@ -32,6 +35,7 @@ struct Args {
     no_png: bool,
     script: Option<String>,
     dump_toc: Option<PathBuf>,
+    fake_usb_fail: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -45,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
         no_png: false,
         script: None,
         dump_toc: None,
+        fake_usb_fail: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -57,6 +62,7 @@ fn parse_args() -> Result<Args, String> {
             "--book" => a.book = Some(val("--book")?.into()),
             "--png" => a.png = Some(val("--png")?.into()),
             "--no-png" => a.no_png = true,
+            "--fake-usb-fail" => a.fake_usb_fail = true,
             "--script" => a.script = Some(val("--script")?),
             "--dump-toc" => a.dump_toc = Some(val("--dump-toc")?.into()),
             other => return Err(format!("unknown argument {other:?}")),
@@ -83,6 +89,16 @@ fn device_backends() -> Result<(Box<dyn Display>, Box<dyn Input>), String> {
     Err("no device backend on this OS; use --png <dir> (or --no-png) --script <events>".into())
 }
 
+#[cfg(target_os = "linux")]
+fn device_usb(exe_dir: &std::path::Path) -> Box<dyn usb::Usb> {
+    Box::new(usb::DeviceUsb::new(exe_dir.to_path_buf()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn device_usb(_exe_dir: &std::path::Path) -> Box<dyn usb::Usb> {
+    unreachable!("device_backends already failed on this OS")
+}
+
 fn main() {
     log::ms();
     let args = parse_args().unwrap_or_else(|e| fail(e));
@@ -100,8 +116,10 @@ fn main() {
         log!("state dir {}: {e}", state_dir.display());
     }
 
+    let fake_usb: usb::FakeShared = Default::default();
+    fake_usb.borrow_mut().fail = args.fake_usb_fail;
     let host_input = |script: Option<&str>| {
-        input::script::ScriptInput::parse(script.unwrap_or("")).unwrap_or_else(|e| fail(e))
+        input::script::ScriptInput::parse(script.unwrap_or(""), Some(fake_usb.clone())).unwrap_or_else(|e| fail(e))
     };
     let (mut display, mut input): (Box<dyn Display>, Box<dyn Input>) = match (&args.png, args.no_png) {
         (Some(dir), _) => {
@@ -131,7 +149,12 @@ fn main() {
     };
     let fonts = gfx::Fonts::new(catalog, &want).unwrap_or_else(|e| fail(format!("fonts: {e}")));
     let book = args.book.map(|p| p.canonicalize().unwrap_or(p));
-    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir).run(book);
+    let usb: Box<dyn usb::Usb> = if args.png.is_some() || args.no_png {
+        Box::new(usb::FakeUsb { shared: fake_usb })
+    } else {
+        device_usb(&exe_dir)
+    };
+    let code = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb).run(book);
     log!("exiting with {code}");
     std::process::exit(code);
 }

@@ -109,6 +109,7 @@ impl LibraryView {
         let er = exit_rect(w);
         ctx.button(er, "Exit");
         ctx.button(aa_rect(w, EXIT_Y, EXIT_H), "Aa");
+        ctx.button(usb_rect(w, EXIT_Y, EXIT_H), "USB");
         ctx.canvas.hline(MARGIN, HEADER_H - 6, w - 2 * MARGIN, 2, BLACK);
 
         self.hits.clear();
@@ -201,6 +202,9 @@ impl View for LibraryView {
                 }
                 if hit(aa_rect(ctx.w(), EXIT_Y, EXIT_H), x, y) {
                     return Action::OpenSettings;
+                }
+                if hit(usb_rect(ctx.w(), EXIT_Y, EXIT_H), x, y) {
+                    return Action::OpenUsb;
                 }
                 if y >= ctx.h() - FOOTER_H {
                     if x < ctx.w() / 3 {

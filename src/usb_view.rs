@@ -1,0 +1,182 @@
+//! Full-screen views of the USB transfer flow (the flow itself lives in `usb_flow`).
+
+use crate::display::Refresh;
+use crate::gfx::Face;
+use crate::input::Event;
+use crate::ui::*;
+
+const BTN_W: i32 = 912;
+const BTN_H: i32 = 150;
+
+fn btn_rect(w: i32, y: i32) -> (i32, i32, i32, i32) {
+    ((w - BTN_W) / 2, y, BTN_W, BTN_H)
+}
+
+/// Greedy word wrap of `text` (honouring '\n') to `max_w` pixels.
+fn wrap(ctx: &Ctx, face: Face, px: f32, text: &str, max_w: f32) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in text.lines() {
+        let mut line = String::new();
+        for word in para.split_whitespace() {
+            let cand = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+            if ctx.fonts.text_width(face, px, &cand) > max_w && !line.is_empty() {
+                out.push(std::mem::replace(&mut line, word.to_string()));
+            } else {
+                line = cand;
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
+fn draw_wrapped(ctx: &mut Ctx, px: f32, text: &str, mut y: i32, line_h: i32, centered: bool) -> i32 {
+    let w = ctx.w();
+    for l in wrap(ctx, Face::Regular, px, text, (w - 2 * MARGIN) as f32) {
+        if centered {
+            ctx.text_centered(Face::Regular, px, 0, w, y, &l);
+        } else {
+            ctx.text(Face::Regular, px, MARGIN as f32, y, &l);
+        }
+        y += line_h;
+    }
+    y
+}
+
+/// "Connected to a computer": transfer or just charge. Without a cable (opened from the
+/// Library) it says so and offers "Try anyway" / "Back".
+pub struct PromptView {
+    pub cable: bool,
+}
+
+impl PromptView {
+    fn rects(&self, w: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+        (btn_rect(w, 640), btn_rect(w, 640 + BTN_H + 50))
+    }
+}
+
+impl View for PromptView {
+    fn enter(&mut self, ctx: &mut Ctx) {
+        ctx.clear();
+        let w = ctx.w();
+        let (a, b) = self.rects(w);
+        if self.cable {
+            ctx.text_centered(Face::Bold, 56.0, 0, w, 400, "Connected to a computer");
+            draw_wrapped(ctx, 34.0, "Copy books over USB, or just charge.", 480, 48, true);
+            ctx.button(a, "Transfer files");
+            ctx.button(b, "Just charge");
+        } else {
+            ctx.text_centered(Face::Bold, 56.0, 0, w, 400, "USB transfer");
+            draw_wrapped(ctx, 34.0, "No USB cable detected.", 480, 48, true);
+            ctx.button(a, "Try anyway");
+            ctx.button(b, "Back");
+        }
+        ctx.present_all(Refresh::Full);
+    }
+
+    fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
+        match ev {
+            Event::Quit => Action::Exit,
+            Event::Tap { x, y } => {
+                let (a, b) = self.rects(ctx.w());
+                if hit(a, x, y) {
+                    Action::UsbTransfer
+                } else if hit(b, x, y) {
+                    Action::UsbDismiss
+                } else {
+                    Action::None
+                }
+            }
+            _ => Action::None,
+        }
+    }
+}
+
+/// A title and one line of explanation, no controls ("Preparing...", "Finishing up...").
+pub struct StatusView {
+    pub title: &'static str,
+    pub sub: &'static str,
+}
+
+impl View for StatusView {
+    fn enter(&mut self, ctx: &mut Ctx) {
+        ctx.clear();
+        let (w, h) = (ctx.w(), ctx.h());
+        ctx.text_centered(Face::Bold, 52.0, 0, w, h / 2 - 20, self.title);
+        ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, self.sub);
+        ctx.present_all(Refresh::Page);
+    }
+
+    fn event(&mut self, ev: Event, _ctx: &mut Ctx) -> Action {
+        match ev {
+            Event::Quit => Action::Exit,
+            _ => Action::None,
+        }
+    }
+}
+
+/// Static screen while the partition is exported. Only "Disconnect" does anything.
+pub struct TransferView;
+
+fn disconnect_rect(w: i32) -> (i32, i32, i32, i32) {
+    btn_rect(w, 800)
+}
+
+impl View for TransferView {
+    fn enter(&mut self, ctx: &mut Ctx) {
+        ctx.clear();
+        let w = ctx.w();
+        ctx.text_centered(Face::Bold, 56.0, 0, w, 400, "USB transfer mode");
+        draw_wrapped(ctx, 34.0, "Eject the drive on your computer, then unplug the cable, or tap Disconnect.", 490, 50, true);
+        ctx.button(disconnect_rect(w), "Disconnect");
+        ctx.present_all(Refresh::Full);
+    }
+
+    fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
+        match ev {
+            // Quit means the input is gone; leave transfer mode properly before exiting.
+            Event::Quit => Action::UsbDisconnect,
+            Event::Tap { x, y } if hit(disconnect_rect(ctx.w()), x, y) => Action::UsbDisconnect,
+            _ => Action::None,
+        }
+    }
+}
+
+/// A failed enable (button "Back") or disable (button "Retry") with the script's last lines.
+pub struct FailView {
+    pub title: &'static str,
+    pub msg: String,
+    pub retry: bool,
+}
+
+impl FailView {
+    fn button(&self, w: i32) -> (i32, i32, i32, i32) {
+        btn_rect(w, 1100)
+    }
+}
+
+impl View for FailView {
+    fn enter(&mut self, ctx: &mut Ctx) {
+        ctx.clear();
+        let w = ctx.w();
+        ctx.text_centered(Face::Bold, 48.0, 0, w, 260, self.title);
+        let msg = self.msg.clone();
+        draw_wrapped(ctx, 28.0, &msg, 360, 40, false);
+        ctx.button(self.button(w), if self.retry { "Retry" } else { "Back" });
+        ctx.present_all(Refresh::Full);
+    }
+
+    fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
+        match ev {
+            Event::Quit => Action::Exit,
+            Event::Tap { x, y } if hit(self.button(ctx.w()), x, y) => {
+                if self.retry {
+                    Action::UsbRetry
+                } else {
+                    Action::UsbDismiss
+                }
+            }
+            _ => Action::None,
+        }
+    }
+}

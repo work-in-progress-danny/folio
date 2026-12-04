@@ -1,45 +1,78 @@
 //! Host backend: events from a `--script` string such as
-//! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;next:5` (`next:N` = N next-page taps).
+//! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;tick;next:5` (`next:N` = N next-page taps).
+//! `usbplug`, `usbunplug` and `usbeject` change the fake USB state (see `crate::usb`) and then
+//! yield a `Tick`, so the app polls it.
 
 use super::{Event, Input};
+use crate::usb::FakeShared;
 use std::collections::VecDeque;
 
+#[derive(Clone)]
+enum Item {
+    Ev(Event),
+    Plug(bool),
+    Eject,
+}
+
 pub struct ScriptInput {
-    events: VecDeque<Event>,
+    events: VecDeque<Item>,
+    usb: Option<FakeShared>,
 }
 
 impl ScriptInput {
-    pub fn parse(script: &str) -> Result<ScriptInput, String> {
+    pub fn parse(script: &str, usb: Option<FakeShared>) -> Result<ScriptInput, String> {
         let mut events = VecDeque::new();
         for tok in script.split(';').map(str::trim).filter(|t| !t.is_empty()) {
             if let Some(n) = tok.to_ascii_lowercase().strip_prefix("next:") {
                 let n: usize = n.trim().parse().map_err(|_| format!("bad next count {tok:?}"))?;
-                events.extend(std::iter::repeat(Event::Tap { x: 800, y: 700 }).take(n));
+                events.extend(std::iter::repeat(Item::Ev(Event::Tap { x: 800, y: 700 })).take(n));
                 continue;
             }
             let ev = match tok.to_ascii_lowercase().as_str() {
-                "swipeleft" => Event::SwipeLeft,
-                "swiperight" => Event::SwipeRight,
-                "swipeup" => Event::SwipeUp,
-                "swipedown" => Event::SwipeDown,
-                "power" => Event::Power,
-                "tick" => Event::Tick,
-                "quit" => Event::Quit,
+                "swipeleft" => Item::Ev(Event::SwipeLeft),
+                "swiperight" => Item::Ev(Event::SwipeRight),
+                "swipeup" => Item::Ev(Event::SwipeUp),
+                "swipedown" => Item::Ev(Event::SwipeDown),
+                "power" => Item::Ev(Event::Power),
+                "tick" => Item::Ev(Event::Tick),
+                "quit" => Item::Ev(Event::Quit),
+                "usbplug" => Item::Plug(true),
+                "usbunplug" => Item::Plug(false),
+                "usbeject" => Item::Eject,
                 t => {
                     let xy = t.strip_prefix("tap:").ok_or_else(|| format!("bad script token {tok:?}"))?;
                     let (x, y) = xy.split_once(',').ok_or_else(|| format!("bad tap {tok:?}"))?;
                     let num = |s: &str| s.trim().parse::<i32>().map_err(|_| format!("bad tap {tok:?}"));
-                    Event::Tap { x: num(x)?, y: num(y)? }
+                    Item::Ev(Event::Tap { x: num(x)?, y: num(y)? })
                 }
             };
             events.push_back(ev);
         }
-        Ok(ScriptInput { events })
+        Ok(ScriptInput { events, usb })
     }
 }
 
 impl Input for ScriptInput {
     fn next_event(&mut self) -> Event {
-        self.events.pop_front().unwrap_or(Event::Quit)
+        match self.events.pop_front() {
+            None => Event::Quit,
+            Some(Item::Ev(e)) => e,
+            Some(Item::Plug(on)) => {
+                if let Some(u) = &self.usb {
+                    let mut u = u.borrow_mut();
+                    u.plugged = on;
+                    if !on {
+                        u.ejected = false;
+                    }
+                }
+                Event::Tick
+            }
+            Some(Item::Eject) => {
+                if let Some(u) = &self.usb {
+                    u.borrow_mut().ejected = true;
+                }
+                Event::Tick
+            }
+        }
     }
 }

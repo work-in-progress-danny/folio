@@ -125,6 +125,13 @@ pub enum Action {
     OpenContents(crate::contents_view::ContentsView),
     /// Close the contents; `Some(i)` jumps to entry `i` in the view underneath.
     CloseContents(Option<usize>),
+    /// USB flow (handled centrally in `App`): open the prompt, start the transfer, leave
+    /// a prompt or failure screen, leave transfer mode, retry a failed disable.
+    OpenUsb,
+    UsbTransfer,
+    UsbDismiss,
+    UsbDisconnect,
+    UsbRetry,
 }
 
 pub trait View {
@@ -147,3 +154,8 @@ pub fn aa_rect(w: i32, y: i32, h: i32) -> (i32, i32, i32, i32) {
 }
 
 pub const AA_W: i32 = 140;
+
+/// Geometry of the "USB" button: just left of the "Aa" button.
+pub fn usb_rect(w: i32, y: i32, h: i32) -> (i32, i32, i32, i32) {
+    (aa_rect(w, y, h).0 - 20 - AA_W, y, AA_W, h)
+}
