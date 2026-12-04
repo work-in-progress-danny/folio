@@ -96,7 +96,31 @@ impl Hw for KoboHw {
         std::thread::sleep(Duration::from_secs(2));
         // SAFETY: sync() takes no arguments and has no failure mode.
         unsafe { libc::sync() };
+        let wall = std::time::SystemTime::now();
         let r = self.write("state", STATE, "mem");
+        // Diagnostics for wake-ups nobody asked for: how long the device was really down
+        // (the log's own clock stops during suspend) and what the kernel says woke it.
+        let slept = wall.elapsed().map(|d| d.as_secs()).unwrap_or(0);
+        let rd = |p: &str| std::fs::read_to_string(p).map(|s| s.trim().to_string()).unwrap_or_else(|e| format!("<{e}>"));
+        let active: Vec<String> = std::fs::read_to_string("/sys/kernel/debug/wakeup_sources")
+            .unwrap_or_default()
+            .lines()
+            .skip(1)
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split_whitespace().collect();
+                // name active_count event_count wakeup_count expire_count active_since ...
+                (f.len() > 5 && f[5] != "0").then(|| format!("{}({})", f[0], f[2]))
+            })
+            .collect();
+        log!(
+            "hw: suspend returned ok={} after {slept}s wall; wakeup_irq={} wakeup_count={} battery={} ac_online={} active={:?}",
+            r.is_ok(),
+            rd("/sys/power/pm_wakeup_irq"),
+            rd("/sys/power/wakeup_count"),
+            rd("/sys/class/power_supply/bd71827_bat/status"),
+            rd("/sys/class/power_supply/bd71827_ac/online"),
+            active
+        );
         // Blocks until wake. Whether or not it succeeded, unflag the subsystems
         // (KOReader does this on refusal too, mimicking nickel's 1 -> mem -> 0 loop).
         let _ = self.write("state-extended", STATE_EXTENDED, "0");
