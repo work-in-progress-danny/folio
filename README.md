@@ -8,6 +8,15 @@ Folio is a personal work in progress. It supports one device, one book format
 and one way of laying out text. Read [Risks](#risks-and-recovery) before
 putting it on a device you care about.
 
+| Library | Reader | Reader menu |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/library.png" width="260" alt="Library screen with a Continue reading card, recent books and the full list by author"> | <img src="docs/screenshots/reader.png" width="260" alt="A page of Pride and Prejudice in the reader"> | <img src="docs/screenshots/reader-menu.png" width="260" alt="Reader menu with book progress, navigation buttons and frontlight controls"> |
+| **Contents** | **Text settings** | **Sleep screen** |
+| <img src="docs/screenshots/contents.png" width="260" alt="Table of contents with the current chapter marked"> | <img src="docs/screenshots/settings.png" width="260" alt="Text settings with size, spacing, auto sleep and a font list"> | <img src="docs/screenshots/sleep.png" width="260" alt="Sleep screen with generated ASCII art and the book title"> |
+
+Screenshots are rendered on a computer with `--png` at the device's
+1072×1448 resolution, using sample books made from public-domain text.
+
 ## What it does
 
 - **Library.** Scans the whole user partition for `.epub` files and shows
@@ -45,12 +54,10 @@ putting it on a device you care about.
 
 ## Status
 
-The last commit on `main` builds. The working tree may be ahead of it: at the
-time of writing, uncommitted work adds a shared menu panel, book covers and a
-generated ASCII-art sleep screen. In that work the sleep screen shows
-generated art for every book (`ascii_cover::ENABLED`), and decoding of a
-book's real cover exists (`src/cover.rs`) but is not wired up to the EPUB
-reader yet.
+The last commit on `main` builds and its tests pass. The working tree is
+ahead of it: uncommitted work adds a shared menu panel, a generated ASCII-art
+sleep screen and a per-book cover picker. The screenshots and the usage notes
+below show that newer interface. A book's own cover image is not shown.
 
 ## Requirements
 
@@ -142,7 +149,8 @@ boot). Exit returns to Kobo's software.
 | Tap below the open menu, or swipe up or down | Close the menu |
 
 The menu shows the book title, the current chapter, page and percentage, the
-frontlight controls, and **‹ Library**, **Contents** and **Aa Text**.
+frontlight controls, and **‹ Library**, **Contents**, **Aa Text** and
+**Cover** (choose the sleep-screen art for this book).
 
 ### Text settings
 
@@ -262,7 +270,7 @@ copy of the real Kobo start-up script in a scratch folder.
 | `src/epub/` | EPUB container, XHTML to blocks, heading detection |
 | `src/doc.rs`, `src/text.rs` | Document model, line breaking and pagination |
 | `src/gfx.rs` | Grayscale canvas, fonts, glyph cache |
-| `src/cover.rs`, `src/ascii_cover.rs` | Cover decoding, generated sleep-screen art |
+| `src/ascii_cover.rs`, `src/covers.rs`, `src/cover_view.rs` | Generated sleep-screen art and its picker |
 | `src/library.rs`, `src/settings.rs`, `src/state.rs` | Book scan and the three `.tsv` files |
 | `src/power.rs` | Sleep, wake, power-off |
 | `src/usb.rs`, `src/usb_flow.rs` | USB transfer |
