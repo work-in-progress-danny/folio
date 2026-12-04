@@ -183,6 +183,7 @@ impl View for LibraryView {
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit | Event::Power => Action::Exit,
+            Event::Tick => Action::None,
             Event::SwipeLeft | Event::SwipeUp => {
                 self.next(ctx);
                 Action::None

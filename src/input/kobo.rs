@@ -8,6 +8,8 @@ use std::os::unix::io::AsRawFd;
 
 const TOUCH_DEV: &str = "/dev/input/event1";
 const POWER_DEV: &str = "/dev/input/event2";
+/// poll() timeout; when it elapses with no input, `Event::Tick` is returned.
+const TICK_MS: i32 = 1000;
 
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
@@ -191,7 +193,10 @@ impl Input for KoboInput {
                 libc::pollfd { fd: self.power.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             ];
             // SAFETY: fds is a valid array of 2 pollfd.
-            let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, TICK_MS) };
+            if r == 0 {
+                return Event::Tick;
+            }
             if r < 0 {
                 let e = std::io::Error::last_os_error();
                 if e.kind() == std::io::ErrorKind::Interrupted {

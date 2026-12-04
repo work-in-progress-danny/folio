@@ -12,6 +12,10 @@ pub enum Event {
     SwipeUp,
     SwipeDown,
     Power,
+    /// Roughly once a second while nothing else happens (device only; the
+    /// host script emits it for the token `tick`). Views ignore it unless
+    /// they need time-based behaviour.
+    Tick,
     Quit,
 }
 

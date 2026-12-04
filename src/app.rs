@@ -43,6 +43,7 @@ impl View for ErrorView {
     fn event(&mut self, ev: Event, _ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit | Event::Power => Action::Exit,
+            Event::Tick => Action::None,
             Event::Tap { .. } | Event::SwipeLeft | Event::SwipeRight => Action::ToLibrary,
             Event::SwipeUp | Event::SwipeDown => Action::None,
         }

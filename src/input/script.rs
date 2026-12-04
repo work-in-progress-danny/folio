@@ -23,6 +23,7 @@ impl ScriptInput {
                 "swipeup" => Event::SwipeUp,
                 "swipedown" => Event::SwipeDown,
                 "power" => Event::Power,
+                "tick" => Event::Tick,
                 "quit" => Event::Quit,
                 t => {
                     let xy = t.strip_prefix("tap:").ok_or_else(|| format!("bad script token {tok:?}"))?;
