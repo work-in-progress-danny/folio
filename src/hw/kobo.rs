@@ -31,6 +31,14 @@ impl KoboHw {
                 log!("hw: led {:?} brightness={} max={} trigger={}", e.file_name(), rd("brightness"), rd("max_brightness"), rd("trigger"));
             }
         }
+        // Take charge of the status light: stop whatever boot left it doing, then let the
+        // kernel show it steadily while charging or full and keep it off otherwise.
+        let led = "/sys/class/leds/LED";
+        for (file, value) in [("trigger", "none"), ("brightness", "0"), ("trigger", "bd71827_bat-charging-or-full")] {
+            if let Err(e) = std::fs::write(format!("{led}/{file}"), value) {
+                log!("hw: led: write {value:?} to {file}: {e}");
+            }
+        }
         KoboHw { warned: HashSet::new(), warmth: Path::new(LIGHT_MIXER).exists() }
     }
 
