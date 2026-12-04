@@ -59,6 +59,7 @@ pub struct Ctx<'a> {
     pub fonts: Fonts,
     pub state: State,
     pub covers: crate::covers::Covers,
+    pub marks: crate::marks::Marks,
     pub settings: Settings,
     pub root: PathBuf,
     pub state_dir: PathBuf,
@@ -388,6 +389,11 @@ pub trait View {
     /// Called when returning from the settings view (fonts or sizes may have changed).
     fn resume(&mut self, ctx: &mut Ctx) {
         self.enter(ctx);
+    }
+    /// True if this view handles `Event::LongPress` itself; otherwise `App::run` delivers a
+    /// long press as a `Tap`.
+    fn wants_long_press(&self) -> bool {
+        false
     }
     /// Jump to table-of-contents entry `entry` (only the reader implements this).
     fn goto(&mut self, ctx: &mut Ctx, _entry: usize) {

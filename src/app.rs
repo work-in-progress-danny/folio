@@ -48,7 +48,7 @@ impl View for ErrorView {
         match ev {
             Event::Quit => Action::Exit,
             Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
-            Event::Tap { .. } | Event::SwipeLeft | Event::SwipeRight => Action::ToLibrary,
+            Event::Tap { .. } | Event::LongPress { .. } | Event::SwipeLeft | Event::SwipeRight => Action::ToLibrary,
             Event::SwipeUp | Event::SwipeDown => Action::None,
         }
     }
@@ -118,7 +118,7 @@ impl Health {
         }
         match ev {
             Event::Tick => self.ticks += 1,
-            Event::Tap { .. } | Event::SwipeLeft | Event::SwipeRight | Event::SwipeUp | Event::SwipeDown => self.inputs += 1,
+            Event::Tap { .. } | Event::LongPress { .. } | Event::SwipeLeft | Event::SwipeRight | Event::SwipeUp | Event::SwipeDown => self.inputs += 1,
             _ => {}
         }
         if self.ticks >= HEALTHY_TICKS || self.start.elapsed().as_secs() >= HEALTHY_SECS || self.inputs >= HEALTHY_INPUTS {
@@ -147,7 +147,8 @@ impl<'a> App<'a> {
         let state = State::load(&state_dir);
         let settings = Settings::load(&state_dir);
         let covers = crate::covers::Covers::load(&state_dir);
-        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, settings, root, state_dir, hw, boot: false };
+        let marks = crate::marks::Marks::load(&state_dir);
+        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, marks, settings, root, state_dir, hw, boot: false };
         ctx.hw.set_brightness(ctx.settings.light);
         if ctx.hw.has_warmth() {
             ctx.hw.set_warmth(ctx.settings.warmth);
@@ -194,7 +195,14 @@ impl<'a> App<'a> {
                 view.on_sleep(&mut self.ctx);
                 return EXIT_RELOAD;
             }
-            let ev = self.input.next_event();
+            let mut ev = self.input.next_event();
+            // Only the reader tells a long press from a tap; everything else (and the power
+            // manager and USB flow, which look at the event first) sees a Tap.
+            if let Event::LongPress { x, y } = ev {
+                if !view.wants_long_press() {
+                    ev = Event::Tap { x, y };
+                }
+            }
             health.observe(ev, &self.ctx.state_dir);
             if ev != Event::Tick {
                 log!("event {ev:?}");

@@ -205,6 +205,7 @@ impl App<'_> {
         let dir = self.ctx.state_dir.clone();
         self.ctx.state = State::load(&dir);
         self.ctx.covers = crate::covers::Covers::load(&dir);
+        self.ctx.marks = crate::marks::Marks::load(&dir);
         self.ctx.settings = Settings::load(&dir);
         *view = Box::new(LibraryView::new(&mut self.ctx));
         self.note("library");

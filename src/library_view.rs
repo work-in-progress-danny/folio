@@ -287,7 +287,7 @@ impl View for LibraryView {
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit => Action::Exit,
-            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
+            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened | Event::LongPress { .. } => Action::None,
             Event::SwipeLeft | Event::SwipeUp | Event::SwipeRight | Event::SwipeDown if self.menu => {
                 self.set_menu(ctx, false);
                 Action::None

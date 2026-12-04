@@ -7,6 +7,9 @@ pub mod kobo;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Tap { x: i32, y: i32 },
+    /// A press held for at least half a second without moving, decided on lift. Only the
+    /// reader sees it; `App::run` turns it into a `Tap` for every other view.
+    LongPress { x: i32, y: i32 },
     SwipeLeft,
     SwipeRight,
     SwipeUp,

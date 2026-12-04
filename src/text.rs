@@ -25,6 +25,15 @@ pub struct PLine {
     pub h: i32,
     pub px: f32,
     pub runs: Vec<(Face, String)>,
+    /// Block index of the line.
+    pub block: usize,
+    /// Index within the block of the line's first word.
+    pub first_word: usize,
+    /// (x0, x1) of each word on the line, in the same space as `x` (column-relative, including
+    /// the indent and any list prefix). Entry `i` is word `first_word + i`. A word broken by
+    /// characters across lines has one entry on each line, as that line's first entry. A list
+    /// prefix is not a word; scene-break lines have none.
+    pub words: Vec<(f32, f32)>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,12 +111,13 @@ struct WLine {
     x: f32,
     runs: Vec<(Face, String)>,
     first_word: usize,
+    words: Vec<(f32, f32)>,
 }
 
 fn wrap(w: &WrapIn, words: &[Word]) -> Vec<WLine> {
     let mut lines: Vec<WLine> = Vec::new();
     let new_line = |first: bool, first_word: usize| -> (WLine, f32) {
-        let mut l = WLine { x: if first { w.first_x } else { w.rest_x }, runs: Vec::new(), first_word };
+        let mut l = WLine { x: if first { w.first_x } else { w.rest_x }, runs: Vec::new(), first_word, words: Vec::new() };
         let mut used = 0.0;
         if first {
             if let Some((f, s)) = w.prefix {
@@ -142,23 +152,33 @@ fn wrap(w: &WrapIn, words: &[Word]) -> Vec<WLine> {
             for (f, s) in &word.pieces {
                 push_run(&mut cur.runs, *f, s);
             }
+            cur.words.push((cur.x + used, cur.x + used + ww));
             used += ww;
             nwords += 1;
         } else {
-            // A word wider than the line: break it by characters.
+            // A word wider than the line: break it by characters. `seg` is where the part of the
+            // word on the current line starts.
+            let mut seg: Option<f32> = None;
             for (f, s) in &word.pieces {
                 for c in s.chars() {
                     let mut b = [0u8; 4];
                     let cs = c.encode_utf8(&mut b);
                     let cw = w.m.width(*f, w.px, cs);
                     if used + cw > w.width - w.right - cur.x && !(cur.runs.is_empty() || (nwords == 0 && used == 0.0)) {
+                        if let Some(x0) = seg.take() {
+                            cur.words.push((x0, cur.x + used));
+                        }
                         let (n, u) = new_line(false, wi);
                         lines.push(std::mem::replace(&mut cur, n));
                         used = u;
                     }
+                    seg.get_or_insert(cur.x + used);
                     push_run(&mut cur.runs, *f, cs);
                     used += cw;
                 }
+            }
+            if let Some(x0) = seg {
+                cur.words.push((x0, cur.x + used));
             }
             nwords += 1;
         }
@@ -194,7 +214,7 @@ fn layout_block(m: &dyn Measure, p: &Params, bi: usize, blocks: &[Block], out: &
             let s = "* * *";
             let wd = m.width(Face::Regular, p.body_px, s);
             out.push(Item {
-                line: PLine { x: ((p.width - wd) / 2.0).max(0.0), y: 0, h: body_lh, px: p.body_px, runs: vec![(Face::Regular, s.into())] },
+                line: PLine { x: ((p.width - wd) / 2.0).max(0.0), y: 0, h: body_lh, px: p.body_px, runs: vec![(Face::Regular, s.into())], block: bi, first_word: 0, words: Vec::new() },
                 block: bi,
                 word: 0,
                 before: body_lh,
@@ -228,7 +248,7 @@ fn layout_block(m: &dyn Measure, p: &Params, bi: usize, blocks: &[Block], out: &
             );
             for (i, l) in lines.into_iter().enumerate() {
                 out.push(Item {
-                    line: PLine { x: l.x, y: 0, h: lh, px, runs: l.runs },
+                    line: PLine { x: l.x, y: 0, h: lh, px, runs: l.runs, block: bi, first_word: l.first_word, words: l.words },
                     block: bi,
                     word: l.first_word,
                     before: if i == 0 { before } else { 0 },
@@ -301,6 +321,21 @@ pub fn paginate_chapter(m: &dyn Measure, p: &Params, blocks: &[Block]) -> Vec<Pa
 /// Index of the page containing the reading position (block, word).
 pub fn find_page(pages: &[Page], block: usize, word: usize) -> usize {
     pages.iter().rposition(|p| p.start <= (block, word)).unwrap_or(0)
+}
+
+/// Word (block, word) under column-relative point (x, y) on a page, if any. `y` is relative to
+/// the top of the body area, like `PLine::y`. A line is hit within 12 px of its first and last
+/// word; within it the word containing `x`, else the nearest one, is returned.
+pub fn word_at(page: &Page, x: f32, y: i32) -> Option<(usize, usize)> {
+    const SLOP: f32 = 12.0;
+    let l = page.lines.iter().find(|l| l.y <= y && y < l.y + l.h)?;
+    let (first, last) = (l.words.first()?, l.words.last()?);
+    if x < first.0 - SLOP || x > last.1 + SLOP {
+        return None;
+    }
+    let dist = |&(x0, x1): &(f32, f32)| if x < x0 { x0 - x } else if x > x1 { x - x1 } else { 0.0 };
+    let (i, _) = l.words.iter().enumerate().min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))?;
+    Some((l.block, l.first_word + i))
 }
 
 #[cfg(test)]
@@ -395,5 +430,85 @@ mod tests {
         assert!(text(&l[0]).starts_with("\u{2022} aaa"));
         assert_eq!(l[0].x, 0.0); // bullet is wider than the 1.5em hang in this fake metric
         assert_eq!(l[1].x, 15.0);
+    }
+
+    #[test]
+    fn word_extents_increase_and_align_with_first_word() {
+        // Width 70 = 7 chars; "aa bb cc dd ee ff": lines "aa bb", "cc dd", "ee ff".
+        let b = vec![para(vec![sp("aa bb cc dd ee ff", false, false)])];
+        let pages = paginate_chapter(&M, &params(70.0, 1000), &b);
+        let l = &pages[0].lines;
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].words, vec![(0.0, 20.0), (30.0, 50.0)]);
+        assert_eq!(l[1].first_word, 2);
+        assert_eq!(l[2].first_word, 4);
+        assert_eq!(l[2].words, vec![(0.0, 20.0), (30.0, 50.0)]);
+        for ln in l {
+            assert_eq!(ln.block, 0);
+            for p in ln.words.windows(2) {
+                assert!(p[0].0 < p[0].1 && p[0].1 < p[1].0, "{:?}", ln.words);
+            }
+        }
+    }
+
+    #[test]
+    fn extents_include_indent_and_list_prefix() {
+        let b = vec![
+            para(vec![sp("one", false, false)]),
+            para(vec![sp("two six", false, false)]),
+            Block { kind: BlockKind::ListItem, spans: vec![sp("aaa bbb", false, false)] },
+        ];
+        let pages = paginate_chapter(&M, &params(300.0, 1000), &b);
+        let l = &pages[0].lines;
+        assert_eq!(l[1].words, vec![(12.0, 42.0), (52.0, 82.0)]); // 1.2em indent
+        assert_eq!(l[2].block, 2);
+        // The bullet "\u{2022} " is 2 chars wide (20) and not a word; the hang is 15.
+        assert_eq!(l[2].x, 0.0);
+        assert_eq!(l[2].words, vec![(20.0, 50.0), (60.0, 90.0)]);
+    }
+
+    #[test]
+    fn broken_word_has_an_entry_on_each_line() {
+        let b = vec![para(vec![sp("aaa unbelievable", false, false)])];
+        let pages = paginate_chapter(&M, &params(70.0, 1000), &b);
+        let l = &pages[0].lines;
+        assert_eq!(l.len(), 3);
+        assert_eq!(l[0].words, vec![(0.0, 30.0)]);
+        // "unbelie" / "vable": word 1 starts both lines.
+        assert_eq!((l[1].first_word, l[1].words.clone()), (1, vec![(0.0, 70.0)]));
+        assert_eq!((l[2].first_word, l[2].words.clone()), (1, vec![(0.0, 50.0)]));
+    }
+
+    #[test]
+    fn scene_break_has_no_words() {
+        let b = vec![Block { kind: BlockKind::SceneBreak, spans: vec![] }];
+        let pages = paginate_chapter(&M, &params(200.0, 1000), &b);
+        assert!(pages[0].lines[0].words.is_empty());
+        assert_eq!(word_at(&pages[0], 100.0, pages[0].lines[0].y), None);
+    }
+
+    #[test]
+    fn word_at_hits_and_misses() {
+        let b = vec![para(vec![sp("one", false, false)]), para(vec![sp("aa bb cc dd ee ff", false, false)])];
+        let pages = paginate_chapter(&M, &params(70.0, 1000), &b);
+        let pg = &pages[0];
+        let l1 = &pg.lines[1]; // para 1: indent 12 -> "aa bb" at (12,32), (42,62)
+        assert_eq!(l1.words, vec![(12.0, 32.0), (42.0, 62.0)]);
+        assert_eq!(word_at(pg, 20.0, l1.y), Some((1, 0)));
+        assert_eq!(word_at(pg, 50.0, l1.y + l1.h - 1), Some((1, 1)));
+        // Between the words: nearest wins (36 is 4 from "aa", 6 from "bb").
+        assert_eq!(word_at(pg, 36.0, l1.y), Some((1, 0)));
+        assert_eq!(word_at(pg, 39.0, l1.y), Some((1, 1)));
+        // Within the 12 px slop of the line ends, but not beyond.
+        assert_eq!(word_at(pg, 1.0, l1.y), Some((1, 0)));
+        assert_eq!(word_at(pg, 73.0, l1.y), Some((1, 1)));
+        assert_eq!(word_at(pg, 75.0, l1.y), None);
+        assert_eq!(word_at(pg, -1.0, l1.y), None);
+        // Second wrapped line continues the numbering.
+        let l2 = &pg.lines[2];
+        assert_eq!(word_at(pg, 5.0, l2.y), Some((1, 2)));
+        // Below the last line, and above the first.
+        assert_eq!(word_at(pg, 5.0, l2.y + l2.h + 50), None);
+        assert_eq!(word_at(pg, 5.0, -1), None);
     }
 }

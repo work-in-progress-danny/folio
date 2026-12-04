@@ -23,8 +23,11 @@ which exists only on Linux.
 `App::run` (`src/app.rs`) is a single loop: wait for an `Event`, let the USB
 flow and power manager look at it first, then pass it to the current view.
 
-Events: `Tap{x,y}`, `SwipeLeft/Right/Up/Down`, `Power`, `CoverClosed`,
+Events: `Tap{x,y}`, `LongPress{x,y}`, `SwipeLeft/Right/Up/Down`, `Power`, `CoverClosed`,
 `CoverOpened`, `Tick` (about once a second when idle) and `Quit`.
+
+Only the reader handles `LongPress`. For every other view `App::run` turns it
+into a `Tap` before the USB flow, power manager or view sees it.
 
 Each screen implements `View` (`src/ui.rs`): `enter` draws the first frame,
 `event` returns an `Action`, `tick` updates the status area, `resume` and
@@ -72,10 +75,12 @@ Touch is single-finger. Raw coordinates are mapped in one function,
 finger lifts:
 
 - moved more than 120 px mostly horizontally or vertically: a swipe;
-- moved less than 40 px: a tap at the starting point;
+- moved less than 40 px: a tap at the starting point, or a long press at the
+  starting point if the finger was down for 0.5 s or more;
 - anything else is ignored.
 
-There is no long press and no multi-touch.
+A long press is decided on lift, not while the finger is down. There is still
+no multi-touch.
 
 ## From EPUB to pages
 
@@ -119,7 +124,7 @@ face, then the built-in one, then drawn as `?`.
 
 ## Stored data
 
-Three tab-separated files in the state folder, each rewritten whole through
+Five tab-separated files in the state folder, each rewritten whole through
 a temporary file and a rename:
 
 - `settings.tsv`: `key<TAB>value`. Unknown keys are kept; bad values fall
@@ -128,6 +133,9 @@ a temporary file and a rename:
   time, percent.
 - `library.tsv`: path, size, modification time, title, author. A book is
   re-read only when its size or time changes.
+- `covers.tsv`: path, cover style, variation, for books with a chosen cover.
+- `marks.tsv`: path, chapter, block, word, for books with a marked word (long
+  press a word in the reader; one per book).
 
 ## Power
 

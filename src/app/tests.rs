@@ -27,6 +27,8 @@ struct Run {
     count: Option<String>,
     /// Contents of `covers.tsv` afterwards.
     covers: Option<String>,
+    /// Contents of `marks.tsv` afterwards.
+    marks: Option<String>,
 }
 
 /// Runs the app on a script, starting with `boot-count` = `initial` (None = absent). With
@@ -53,8 +55,9 @@ fn run_with(tag: &str, script: &str, boot: bool, initial: Option<&str>, book: bo
     app.run(book.then_some(epub));
     let count = std::fs::read_to_string(dir.join("state/boot-count")).ok();
     let covers = std::fs::read_to_string(dir.join("state/covers.tsv")).ok();
+    let marks = std::fs::read_to_string(dir.join("state/marks.tsv")).ok();
     let _ = std::fs::remove_dir_all(&dir);
-    Run { last: display.last.unwrap(), count, covers }
+    Run { last: display.last.unwrap(), count, covers, marks }
 }
 
 fn run(tag: &str, script: &str, boot: bool, initial: Option<&str>) -> Run {
@@ -175,4 +178,59 @@ fn cover_picker_saves_the_chosen_style() {
     // Without Done nothing is saved.
     let none = run_with("cv2", &format!("{open};{PICKER_NEXT}"), true, Some("1"), true).covers;
     assert!(none.is_none());
+}
+
+/// A point on a word of the tiny book's first page (second line of text).
+const WORD_HOLD: &str = "hold:200,400";
+
+fn gray_count(canvas: &[u8], v: u8) -> usize {
+    canvas.iter().filter(|&&p| p == v).count()
+}
+
+#[test]
+fn long_press_marks_a_word_and_a_second_one_clears_it() {
+    let plain = run_with("m0", "tick", true, Some("1"), true);
+    assert!(plain.marks.is_none());
+    let marked = run_with("m1", WORD_HOLD, true, Some("1"), true);
+    let line = marked.marks.expect("marks.tsv written");
+    let f: Vec<&str> = line.trim_end().split('\t').collect();
+    assert_eq!(f.len(), 4, "{line:?}");
+    assert!(f[0].ends_with("tiny.epub"));
+    assert_eq!(f[1], "0");
+    assert!(f[2].parse::<usize>().unwrap() >= 1, "a paragraph block (the heading is block 0): {line:?}");
+    // The gray box: a filled rect of 184, far more than anti-aliased glyph edges give.
+    let boxed = gray_count(&marked.last, 184).saturating_sub(gray_count(&plain.last, 184));
+    assert!(boxed > 500, "no gray box drawn ({boxed} extra 184 pixels)");
+    assert_ne!(marked.last, plain.last);
+    // Holding the same word again removes the mark and the box.
+    let cleared = run_with("m2", &format!("{WORD_HOLD};{WORD_HOLD}"), true, Some("1"), true);
+    assert_eq!(cleared.marks.as_deref(), Some(""));
+    assert_eq!(cleared.last, plain.last);
+    // A hold on another word moves the mark.
+    let moved = run_with("m3", &format!("{WORD_HOLD};hold:600,400"), true, Some("1"), true);
+    assert_ne!(moved.marks, Some(line));
+    assert_eq!(moved.marks.as_deref().unwrap().lines().count(), 1);
+}
+
+#[test]
+fn long_press_off_the_text_acts_as_a_tap() {
+    // Below the last line of text, or in the top zone's blank margin: no word, so like a tap.
+    let hold = run_with("h0", "hold:900,1380", true, Some("1"), true);
+    let tap = run_with("h1", "tap:900,1380", true, Some("1"), true);
+    assert_eq!(hold.last, tap.last);
+    assert!(hold.marks.is_none());
+    // With the menu open a hold is a tap too, even on a word.
+    let hold = run_with("h2", "tap:500,60;hold:200,400", true, Some("1"), true);
+    let tap = run_with("h3", "tap:500,60;tap:200,400", true, Some("1"), true);
+    assert_eq!(hold.last, tap.last);
+    assert!(hold.marks.is_none());
+}
+
+#[test]
+fn long_press_in_the_library_acts_as_a_tap() {
+    let hold = run("l0", &"hold:942,65", false, None);
+    let tap = run("l1", "tap:942,65", false, None);
+    assert_eq!(hold.last, tap.last);
+    // The menu really opened (differs from the plain library).
+    assert_ne!(hold.last, run("l2", "tick", false, None).last);
 }

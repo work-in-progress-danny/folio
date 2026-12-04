@@ -24,6 +24,8 @@ Screenshots are rendered on a computer with `--png` at the device's
   reading progress.
 - **Reader.** Paginated text with page turns by tap or swipe, a table of
   contents, and a reading position that survives font and size changes.
+- **Mark.** Long-press a word in the reader to mark where you stopped; it
+  gets a gray box. Long-press it again to remove the mark.
 - **Text settings.** Font family, size, line spacing. Nine font families ship
   with it, plus one built into the binary.
 - **Frontlight.** Brightness, and warmth on hardware that has it.
@@ -48,7 +50,7 @@ Screenshots are rendered on a computer with `--png` at the device's
 - Heading detection for books that mark titles as plain paragraphs uses
   English keywords ("Chapter", "Part", …).
 - No Wi-Fi. Folio turns the radio off and never uses the network.
-- No dictionary, search, highlights, notes or bookmarks.
+- No dictionary, search, highlights or notes. One mark per book, no bookmark list.
 - Only the Kobo Clara BW (`spaBW`, platform `mt8113t-ntx`). Device paths are
   hard-coded.
 
@@ -233,7 +235,7 @@ runs out, Folio quits.
 | `--reloaded` | Restarted after a hot reload: skip the held-finger check |
 | `--dump-toc <epub>` | Print the table of contents and heading analysis, then exit |
 
-Script events are separated by `;`: `tap:X,Y`, `swipeleft`, `swiperight`,
+Script events are separated by `;`: `tap:X,Y`, `hold:X,Y` (long press), `swipeleft`, `swiperight`,
 `swipeup`, `swipedown`, `power`, `coverclose`, `coveropen`, `tick`, `quit`,
 `next:N` (N next-page taps), `usbplug`, `usbunplug`, `usbeject`. With
 `--boot`, a first event of `hold` simulates a finger held at start-up.
@@ -271,7 +273,7 @@ copy of the real Kobo start-up script in a scratch folder.
 | `src/doc.rs`, `src/text.rs` | Document model, line breaking and pagination |
 | `src/gfx.rs` | Grayscale canvas, fonts, glyph cache |
 | `src/ascii_cover.rs`, `src/covers.rs`, `src/cover_view.rs` | Generated sleep-screen art and its picker |
-| `src/library.rs`, `src/settings.rs`, `src/state.rs` | Book scan and the three `.tsv` files |
+| `src/library.rs`, `src/settings.rs`, `src/state.rs`, `src/marks.rs` | Book scan and the `.tsv` files |
 | `src/power.rs` | Sleep, wake, power-off |
 | `src/usb.rs`, `src/usb_flow.rs` | USB transfer |
 | `src/display/`, `src/input/`, `src/hw/` | Device and host backends |

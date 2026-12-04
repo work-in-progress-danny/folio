@@ -1,5 +1,6 @@
 //! Host backend: events from a `--script` string such as
-//! `tap:800,700;swipeleft;swiperight;swipeup;swipedown;power;tick;coverclose;coveropen;next:5` (`next:N` = N next-page taps).
+//! `tap:800,700;hold:500,600;swipeleft;swiperight;swipeup;swipedown;power;tick;coverclose;coveropen;next:5` (`next:N` = N next-page taps,
+//! `hold:X,Y` = a long press).
 //! Fake sleep length: the script and `FakeHw` share nothing, so set env `FOLIO_FAKE_SLEEP_SECS`
 //! (seconds added to the fake clock on every suspend) instead of a script token.
 //! `usbplug`, `usbunplug` and `usbeject` change the fake USB state (see `crate::usb`) and then
@@ -44,10 +45,15 @@ impl ScriptInput {
                 "usbunplug" => Item::Plug(false),
                 "usbeject" => Item::Eject,
                 t => {
-                    let xy = t.strip_prefix("tap:").ok_or_else(|| format!("bad script token {tok:?}"))?;
+                    let (long, xy) = match (t.strip_prefix("tap:"), t.strip_prefix("hold:")) {
+                        (Some(xy), _) => (false, xy),
+                        (_, Some(xy)) => (true, xy),
+                        _ => return Err(format!("bad script token {tok:?}")),
+                    };
                     let (x, y) = xy.split_once(',').ok_or_else(|| format!("bad tap {tok:?}"))?;
                     let num = |s: &str| s.trim().parse::<i32>().map_err(|_| format!("bad tap {tok:?}"));
-                    Item::Ev(Event::Tap { x: num(x)?, y: num(y)? })
+                    let (x, y) = (num(x)?, num(y)?);
+                    Item::Ev(if long { Event::LongPress { x, y } } else { Event::Tap { x, y } })
                 }
             };
             events.push_back(ev);

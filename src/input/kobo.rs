@@ -33,6 +33,8 @@ const ABS_MT_TRACKING_ID: u16 = 0x39;
 const EVIOCGABS_BASE: u32 = 0x8018_4540;
 
 const TAP_MAX_MOVE: i32 = 40;
+/// A touch held at least this long (and not moved) is a long press instead of a tap.
+const LONG_PRESS_MS: u128 = 500;
 const SWIPE_MIN_DX: i32 = 120;
 const SWIPE_MIN_DY: i32 = 120;
 const RAW_LOG_LIMIT: u32 = 400;
@@ -64,6 +66,8 @@ pub struct KoboInput {
     have_y: bool,
     pos_dirty: bool,
     start: Option<(i32, i32)>,
+    /// When the current touch began (set together with `start`).
+    started_at: Option<std::time::Instant>,
     cur: (i32, i32),
 }
 
@@ -111,6 +115,7 @@ impl KoboInput {
             have_y: false,
             pos_dirty: false,
             start: None,
+            started_at: None,
             cur: (0, 0),
         })
     }
@@ -132,6 +137,7 @@ impl KoboInput {
             self.cur = self.map_touch(self.raw_x, self.raw_y);
             if self.start.is_none() {
                 self.start = Some(self.cur);
+                self.started_at = Some(std::time::Instant::now());
             }
             self.down = true;
         }
@@ -147,13 +153,15 @@ impl KoboInput {
             } else if dy.abs() > SWIPE_MIN_DY && dy.abs() > dx.abs() {
                 self.queue.push_back(if dy < 0 { Event::SwipeUp } else { Event::SwipeDown });
             } else if dx * dx + dy * dy < TAP_MAX_MOVE * TAP_MAX_MOVE {
-                self.queue.push_back(Event::Tap { x: sx, y: sy });
+                let held = self.started_at.map_or(0, |t| t.elapsed().as_millis());
+                self.queue.push_back(if held >= LONG_PRESS_MS { Event::LongPress { x: sx, y: sy } } else { Event::Tap { x: sx, y: sy } });
             } else {
                 log!("touch ignored: moved dx={dx} dy={dy}");
             }
         }
         self.down = false;
         self.start = None;
+        self.started_at = None;
         self.have_x = false;
         self.have_y = false;
         self.pos_dirty = false;
@@ -240,6 +248,7 @@ impl Input for KoboInput {
         self.have_y = false;
         self.pos_dirty = false;
         self.start = None;
+        self.started_at = None;
     }
 
     fn next_event(&mut self) -> Event {

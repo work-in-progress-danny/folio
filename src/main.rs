@@ -15,6 +15,7 @@ mod hw;
 mod input;
 mod library;
 mod library_view;
+mod marks;
 mod menu;
 mod power;
 mod reader_view;

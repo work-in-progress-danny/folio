@@ -26,6 +26,9 @@ const FOOTER_PX: f32 = 28.0;
 const OVERLAY_H: i32 = 196;
 /// Half-width of the footer clock's area (the clock is centred).
 const CLOCK_HALF: i32 = 90;
+/// Gray of the box drawn behind the marked word: light enough that the black text stays
+/// readable, dark enough to show on e-ink.
+const MARK_GRAY: u8 = 184;
 
 const TITLE_SEP: &str = " \u{b7} ";
 
@@ -49,6 +52,8 @@ pub struct ReaderView {
     epub: Epub,
     /// The book's chosen cover (style, variation); None = automatic.
     cover_choice: Option<crate::covers::Choice>,
+    /// The marked word of this book (spine, block, word), if any.
+    mark: Option<Pos>,
     key: String,
     params: Params,
     /// Family the chapters were laid out with.
@@ -80,7 +85,7 @@ impl ReaderView {
         }
         let params = Self::params(ctx);
         let laid_font = ctx.fonts.active_name().to_string();
-        let mut v = ReaderView { epub, key: key.clone(), params, laid_font, chapters: vec![None; n], anchors: vec![None; n], before, ch: 0, page: 0, overlay: false, turns: 0, shown_status: None, shown_clock: None, cover_choice: ctx.covers.get(&key) };
+        let mut v = ReaderView { epub, key: key.clone(), params, laid_font, chapters: vec![None; n], anchors: vec![None; n], before, ch: 0, page: 0, overlay: false, turns: 0, shown_status: None, shown_clock: None, cover_choice: ctx.covers.get(&key), mark: ctx.marks.get(&key) };
         let saved = ctx.state.get(&key).map(|s| s.pos);
         let start = saved.map(|p| p.spine.min(n - 1)).unwrap_or(0);
         // First non-empty chapter at or after the saved one, else the last one before it.
@@ -257,6 +262,12 @@ impl ReaderView {
             for l in &page.lines {
                 let face0 = l.runs.first().map(|r| r.0).unwrap_or(Face::Regular);
                 let base = TOP + l.y + (l.h as f32 - l.px) as i32 / 2 + ctx.fonts.ascent(face0, l.px) as i32;
+                if let Some(m) = self.mark.filter(|m| m.spine == self.ch && m.block == l.block && (l.first_word..l.first_word + l.words.len()).contains(&m.word)) {
+                    let (x0, x1) = l.words[m.word - l.first_word];
+                    let left = SIDE + x0 as i32 - 4;
+                    let right = SIDE + x1.ceil() as i32 + 4;
+                    ctx.canvas.fill_rect(left, TOP + l.y, right - left, l.h, MARK_GRAY);
+                }
                 let mut x = (SIDE as f32) + l.x;
                 for (face, s) in &l.runs {
                     x += ctx.text(*face, l.px, x, base, s);
@@ -365,6 +376,41 @@ impl ReaderView {
         let h = self.menu_cover_h(ctx);
         ctx.present(Rect { x: 0, y: 0, w: ctx.canvas.w, h: h as u32 }, Refresh::Page);
     }
+
+    /// A tap: open or close the menu, press a menu button, or turn the page.
+    fn tap(&mut self, x: i32, y: i32, ctx: &mut Ctx) -> Action {
+        if DEBUG_TAPS {
+            ctx.debug_tap(x, y);
+        }
+        if self.overlay {
+            let lay = menu::Layout::new(ctx, Kind::Reader);
+            match menu::hit_test(&lay, ctx.w(), x, y) {
+                Hit::LightDown => menu::adjust(ctx, Kind::Reader, false, false),
+                Hit::LightUp => menu::adjust(ctx, Kind::Reader, false, true),
+                Hit::WarmDown => menu::adjust(ctx, Kind::Reader, true, false),
+                Hit::WarmUp => menu::adjust(ctx, Kind::Reader, true, true),
+                Hit::Button(0) => return Action::ToLibrary,
+                Hit::Button(1) => {
+                    let current = self.current_entry(ctx);
+                    let entries = self.epub.toc.iter().map(|e| (e.title.clone(), e.depth)).collect();
+                    return Action::OpenContents(ContentsView::new(self.epub.title.clone(), entries, current));
+                }
+                Hit::Button(2) => return Action::OpenSettings,
+                Hit::Button(_) => {
+                    let (title, author, seed) = self.cover_basis();
+                    return Action::OpenCover(CoverView::new(self.key.clone(), title, author, seed, self.cover_choice));
+                }
+                Hit::Outside | Hit::Close => self.set_overlay(ctx, false),
+                Hit::Inside => {}
+            }
+        } else if y < OVERLAY_H {
+            self.set_overlay(ctx, true);
+        } else {
+            let fwd = x >= ctx.w() / 3;
+            self.turn(ctx, fwd);
+        }
+        Action::None
+    }
 }
 
 impl View for ReaderView {
@@ -416,6 +462,7 @@ impl View for ReaderView {
     fn resume(&mut self, ctx: &mut Ctx) {
         self.overlay = false;
         self.cover_choice = ctx.covers.get(&self.key);
+        self.mark = ctx.marks.get(&self.key);
         let p = Self::params(ctx);
         let q = &self.params;
         if p.body_px != q.body_px || p.body_h != q.body_h || p.width != q.width || p.line_ratio != q.line_ratio || self.laid_font != ctx.fonts.active_name() {
@@ -423,6 +470,10 @@ impl View for ReaderView {
             self.save(ctx);
         }
         self.enter(ctx);
+    }
+
+    fn wants_long_press(&self) -> bool {
+        true
     }
 
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
@@ -443,37 +494,20 @@ impl View for ReaderView {
                 }
                 Action::None
             }
-            Event::Tap { x, y } => {
-                if DEBUG_TAPS {
-                    ctx.debug_tap(x, y);
-                }
-                if self.overlay {
-                    let lay = menu::Layout::new(ctx, Kind::Reader);
-                    match menu::hit_test(&lay, ctx.w(), x, y) {
-                        Hit::LightDown => menu::adjust(ctx, Kind::Reader, false, false),
-                        Hit::LightUp => menu::adjust(ctx, Kind::Reader, false, true),
-                        Hit::WarmDown => menu::adjust(ctx, Kind::Reader, true, false),
-                        Hit::WarmUp => menu::adjust(ctx, Kind::Reader, true, true),
-                        Hit::Button(0) => return Action::ToLibrary,
-                        Hit::Button(1) => {
-                            let current = self.current_entry(ctx);
-                            let entries = self.epub.toc.iter().map(|e| (e.title.clone(), e.depth)).collect();
-                            return Action::OpenContents(ContentsView::new(self.epub.title.clone(), entries, current));
-                        }
-                        Hit::Button(2) => return Action::OpenSettings,
-                        Hit::Button(_) => {
-                            let (title, author, seed) = self.cover_basis();
-                            return Action::OpenCover(CoverView::new(self.key.clone(), title, author, seed, self.cover_choice));
-                        }
-                        Hit::Outside | Hit::Close => self.set_overlay(ctx, false),
-                        Hit::Inside => {}
-                    }
-                } else if y < OVERLAY_H {
-                    self.set_overlay(ctx, true);
+            Event::Tap { x, y } => self.tap(x, y, ctx),
+            Event::LongPress { x, y } => {
+                let hit = if self.overlay {
+                    None
                 } else {
-                    let fwd = x >= ctx.w() / 3;
-                    self.turn(ctx, fwd);
-                }
+                    let pages = self.pages(ctx, self.ch);
+                    pages.get(self.page).and_then(|pg| text::word_at(pg, (x - SIDE) as f32, y - TOP))
+                };
+                let Some((block, word)) = hit else { return self.tap(x, y, ctx) };
+                let hit = Pos { spine: self.ch, block, word };
+                self.mark = if self.mark == Some(hit) { None } else { Some(hit) };
+                ctx.marks.set(&self.key, self.mark);
+                self.render(ctx);
+                ctx.present_all(Refresh::Page);
                 Action::None
             }
         }

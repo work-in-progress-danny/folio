@@ -64,7 +64,7 @@ impl Pm {
                 }
                 Intercept::Swallow
             }
-            Event::Tap { .. } | Event::SwipeLeft | Event::SwipeRight | Event::SwipeUp | Event::SwipeDown => {
+            Event::Tap { .. } | Event::LongPress { .. } | Event::SwipeLeft | Event::SwipeRight | Event::SwipeUp | Event::SwipeDown => {
                 self.idle_ticks = 0;
                 Intercept::Forward
             }
