@@ -15,8 +15,12 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
 
-const TOP: i32 = 70;
-const FOOTER_H: i32 = 110;
+/// Reading page margins (the shared `MARGIN` stays for the other screens).
+const TOP: i32 = 42;
+const SIDE: i32 = menu::READER_MARGIN;
+/// Bottom margin without and with the footer clock.
+const BOTTOM: i32 = 28;
+const BOTTOM_CLOCK: i32 = 64;
 const FOOTER_PX: f32 = 28.0;
 /// Taps in the top this many pixels open the menu (not the menu's own height).
 const OVERLAY_H: i32 = 196;
@@ -90,10 +94,18 @@ impl ReaderView {
         Ok(v)
     }
 
+    fn bottom(ctx: &Ctx) -> i32 {
+        if ctx.settings.footer_clock {
+            BOTTOM_CLOCK
+        } else {
+            BOTTOM
+        }
+    }
+
     fn params(ctx: &Ctx) -> Params {
         Params {
-            width: (ctx.w() - 2 * MARGIN) as f32,
-            body_h: ctx.h() - TOP - FOOTER_H,
+            width: (ctx.w() - 2 * SIDE) as f32,
+            body_h: ctx.h() - TOP - Self::bottom(ctx),
             body_px: ctx.settings.size as f32,
             line_ratio: ctx.settings.line_ratio(),
         }
@@ -245,7 +257,7 @@ impl ReaderView {
             for l in &page.lines {
                 let face0 = l.runs.first().map(|r| r.0).unwrap_or(Face::Regular);
                 let base = TOP + l.y + (l.h as f32 - l.px) as i32 / 2 + ctx.fonts.ascent(face0, l.px) as i32;
-                let mut x = (MARGIN as f32) + l.x;
+                let mut x = (SIDE as f32) + l.x;
                 for (face, s) in &l.runs {
                     x += ctx.text(*face, l.px, x, base, s);
                 }
@@ -267,12 +279,13 @@ impl ReaderView {
     }
 
     fn clock_area(ctx: &Ctx) -> Rect {
-        Rect { x: (ctx.w() / 2 - CLOCK_HALF) as u32, y: (ctx.h() - 45 - 30) as u32, w: (2 * CLOCK_HALF) as u32, h: 44 }
+        Rect { x: (ctx.w() / 2 - CLOCK_HALF) as u32, y: (ctx.h() - BOTTOM_CLOCK) as u32, w: (2 * CLOCK_HALF) as u32, h: BOTTOM_CLOCK as u32 }
     }
 
     fn draw_clock(&self, ctx: &mut Ctx, text: &str) {
         let w = ctx.w();
-        let base = ctx.h() - 45;
+        // Vertically centred in the bottom strip.
+        let base = ctx.h() - BOTTOM_CLOCK / 2 + (ctx.fonts.ascent(Face::Regular, FOOTER_PX) * 0.35) as i32;
         ctx.text_centered(Face::Regular, FOOTER_PX, 0, w, base, text);
     }
 
@@ -295,7 +308,7 @@ impl ReaderView {
         let right = format!("{}% of book", self.percent());
         let title = self.current_entry(ctx).map(|i| self.epub.toc[i].title.clone()).filter(|t| !t.trim().is_empty());
         let rw = ctx.fonts.text_width(Face::Regular, 28.0, &right);
-        let room = (ctx.w() - 2 * MARGIN) as f32 - rw - 30.0;
+        let room = (ctx.w() - 2 * SIDE) as f32 - rw - 30.0;
         let left = match title {
             None => tail,
             Some(t) => {
@@ -405,7 +418,7 @@ impl View for ReaderView {
         self.cover_choice = ctx.covers.get(&self.key);
         let p = Self::params(ctx);
         let q = &self.params;
-        if p.body_px != q.body_px || p.line_ratio != q.line_ratio || self.laid_font != ctx.fonts.active_name() {
+        if p.body_px != q.body_px || p.body_h != q.body_h || p.width != q.width || p.line_ratio != q.line_ratio || self.laid_font != ctx.fonts.active_name() {
             self.relayout(ctx);
             self.save(ctx);
         }

@@ -154,7 +154,7 @@ fn reader_menu_has_no_exit() {
 const PICKER_NEXT: &str = "tap:595,1383";
 const PICKER_DONE: &str = "tap:967,1383";
 /// The reader menu's fourth button, Cover.
-const READER_COVER: &str = "tap:885,180";
+const READER_COVER: &str = "tap:909,180";
 
 #[test]
 fn cover_picker_saves_the_chosen_style() {

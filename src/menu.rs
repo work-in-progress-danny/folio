@@ -11,7 +11,9 @@ const STATUS_W: i32 = 190;
 const ROW_PITCH: i32 = 110;
 const BTN_H: i32 = 100;
 const BTN_GAP: i32 = 20;
-/// Page margin of the library variant (the reader variant uses the shared `MARGIN`).
+/// Page margin of the reader variant: the same as the reading page's text.
+pub const READER_MARGIN: i32 = 48;
+/// Page margin of the library variant.
 pub const LIBRARY_MARGIN: i32 = 40;
 /// Library header geometry (the menu button and the status left of it).
 const ICON_W: i32 = 180;
@@ -28,7 +30,7 @@ impl Kind {
     pub fn margin(self) -> i32 {
         match self {
             Kind::Library => LIBRARY_MARGIN,
-            Kind::Reader => MARGIN,
+            Kind::Reader => READER_MARGIN,
         }
     }
 }
@@ -143,7 +145,7 @@ fn status_base(ctx: &Ctx, kind: Kind) -> i32 {
 pub fn status_area(ctx: &Ctx, kind: Kind) -> Rect {
     let right = match kind {
         Kind::Library => ctx.w() - LIBRARY_MARGIN - ctx.icon_button_width().ceil() as i32 - 24,
-        Kind::Reader => ctx.w() - MARGIN,
+        Kind::Reader => ctx.w() - READER_MARGIN,
     };
     let top = status_base(ctx, kind) - 36;
     Rect { x: (right - STATUS_W) as u32, y: top as u32, w: STATUS_W as u32, h: 52 }
@@ -185,12 +187,12 @@ pub fn draw(ctx: &mut Ctx, kind: Kind, title: &str, detail: &str, right: &str, s
             vec!["Aa Text".into(), "USB transfer".into(), ctx.exit_label().into()]
         }
         Kind::Reader => {
-            let max = (w - 2 * MARGIN - STATUS_W - 20) as f32;
+            let max = (w - 2 * READER_MARGIN - STATUS_W - 20) as f32;
             let t = ctx.truncate(Face::Bold, 36.0, title, max);
-            ctx.text(Face::Bold, 36.0, MARGIN as f32, READER_TITLE_BASE, &t);
-            ctx.text(Face::Regular, 28.0, MARGIN as f32, READER_DETAIL_BASE, detail);
+            ctx.text(Face::Bold, 36.0, READER_MARGIN as f32, READER_TITLE_BASE, &t);
+            ctx.text(Face::Regular, 28.0, READER_MARGIN as f32, READER_DETAIL_BASE, detail);
             let rw = ctx.fonts.text_width(Face::Regular, 28.0, right);
-            ctx.text(Face::Regular, 28.0, (w - MARGIN) as f32 - rw, READER_DETAIL_BASE, right);
+            ctx.text(Face::Regular, 28.0, (w - READER_MARGIN) as f32 - rw, READER_DETAIL_BASE, right);
             vec!["\u{2039} Library".into(), "Contents".into(), "Aa Text".into(), "Cover".into()]
         }
     };
