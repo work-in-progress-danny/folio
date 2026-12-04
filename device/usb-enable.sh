@@ -166,6 +166,11 @@ if [ -d "$G" ]; then
 fi
 
 if is_mounted; then
+    # Put the session log on the partition before it is exported, so the host can read
+    # the current session (it lives in tmpfs while Folio runs).
+    if [ -n "$FOLIO_LOG_SRC" ] && [ -n "$FOLIO_LOG_DEST" ] && [ -s "$FOLIO_LOG_SRC" ]; then
+        cat "$FOLIO_LOG_SRC" >> "$FOLIO_LOG_DEST" 2>/dev/null && : > "$FOLIO_LOG_SRC"
+    fi
     log "sync"
     sync
     i=0
