@@ -20,12 +20,18 @@ fi
 
 # Take --boot out of the arguments; everything else goes to the binary untouched.
 BOOT=0
+# --reloaded: we were restarted by ourselves after a new build arrived over USB (see RC 43).
+RELOADED=0
 N=$#
 while [ "$N" -gt 0 ]; do
     A=$1
     shift
     N=$((N - 1))
-    if [ "$A" = "--boot" ]; then BOOT=1; else set -- "$@" "$A"; fi
+    case "$A" in
+        --boot) BOOT=1 ;;
+        --reloaded) RELOADED=1 ;;
+        *) set -- "$@" "$A" ;;
+    esac
 done
 
 cd "$D" || exit 1
@@ -96,6 +102,7 @@ fi
 cd "$RUN" || exit 1
 
 [ "$BOOT" = 1 ] && set -- --boot "$@"
+[ "$RELOADED" = 1 ] && set -- --reloaded "$@"
 LIBC_FATAL_STDERR_=1 "$RUN/folio" --root /mnt/onboard --state-dir "$D" --fonts-dir "$D/fonts" "$@" >> "$LOG" 2>&1
 RC=$?
 echo "=== folio exited with $RC" >> "$LOG"
@@ -120,5 +127,18 @@ fi
 cd "$D" || exit 1
 cat "$LOG" >> folio.log && : > "$LOG"
 sync
+
+# 43 = Folio found a new build on the partition after USB transfer. Start again from the
+# partition's copy of this script, so a new launcher is picked up too. If the new build is
+# broken it exits with something else and we fall through to Kobo's software as usual.
+if [ "$RC" = 43 ] && [ -s "$D/folio.sh" ] && [ -s "$D/folio" ]; then
+    echo "=== reloading into the new build" >> folio.log
+    cd /
+    if [ "$BOOT" = 1 ]; then
+        exec /bin/sh "$D/folio.sh" --boot --reloaded
+    else
+        exec /bin/sh "$D/folio.sh" --reloaded
+    fi
+fi
 
 exec ./nickel.sh

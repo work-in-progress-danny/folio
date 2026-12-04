@@ -181,6 +181,13 @@ impl App<'_> {
                 self.uf.mode = Mode::Normal;
                 // The cable is probably still in: do not prompt again until it is replugged.
                 self.uf.suppressed = true;
+                if crate::app::new_build_present(&self.ctx.state_dir) {
+                    log!("usb: new build on the partition, restarting into it");
+                    *view = Box::new(StatusView { title: "Updating Folio\u{2026}", sub: "Restarting with the new version" });
+                    view.enter(&mut self.ctx);
+                    self.reload = true;
+                    return;
+                }
                 self.reopen(view);
             }
             Err(msg) => {

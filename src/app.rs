@@ -59,6 +59,9 @@ pub struct App<'a> {
     input: &'a mut dyn Input,
     pub(crate) usb: Box<dyn Usb>,
     pub(crate) uf: UsbFlow,
+    /// Set when a new build was found on the partition after USB transfer: leave with
+    /// EXIT_RELOAD so the launcher starts the new one.
+    pub(crate) reload: bool,
     #[cfg(test)]
     pub trace: Vec<&'static str>,
 }
@@ -74,6 +77,27 @@ const HEALTHY_INPUTS: u32 = 3;
 
 /// Decides when this run has proved the build works, and then clears the crash counter
 /// `<state-dir>/boot-count` (read by device/boot/boot-gate.sh) exactly once.
+/// Exit status that asks the launcher (device/folio.sh) to start Folio again from the files on
+/// the partition.
+pub const EXIT_RELOAD: i32 = 43;
+
+/// True if a file of the running install (next to the executable, in tmpfs on the device)
+/// differs from the copy in `state_dir`, i.e. a new build was copied over USB.
+pub fn new_build_present(state_dir: &std::path::Path) -> bool {
+    let Some(run_dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())) else {
+        return false;
+    };
+    if run_dir == state_dir {
+        return false;
+    }
+    ["folio", "folio.sh", "usb-enable.sh", "usb-disable.sh"].iter().any(|n| {
+        match (std::fs::read(run_dir.join(n)), std::fs::read(state_dir.join(n))) {
+            (Ok(a), Ok(b)) => a != b,
+            _ => false,
+        }
+    })
+}
+
 struct Health {
     start: std::time::Instant,
     ticks: u32,
@@ -130,6 +154,7 @@ impl<'a> App<'a> {
             input,
             usb,
             uf: UsbFlow::new(),
+            reload: false,
             #[cfg(test)]
             trace: Vec::new(),
         }
@@ -162,6 +187,10 @@ impl<'a> App<'a> {
         let mut pm = power::Pm::new();
         let mut health = Health::new();
         loop {
+            if self.reload {
+                view.on_sleep(&mut self.ctx);
+                return EXIT_RELOAD;
+            }
             let ev = self.input.next_event();
             health.observe(ev, &self.ctx.state_dir);
             if ev != Event::Tick {

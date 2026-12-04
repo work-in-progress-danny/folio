@@ -24,6 +24,13 @@ pub struct KoboHw {
 
 impl KoboHw {
     pub fn new() -> KoboHw {
+        // One-off survey of the status light, to learn what drives it.
+        if let Ok(dir) = std::fs::read_dir("/sys/class/leds") {
+            for e in dir.flatten() {
+                let rd = |n: &str| std::fs::read_to_string(e.path().join(n)).map(|s| s.trim().to_string()).unwrap_or_default();
+                log!("hw: led {:?} brightness={} max={} trigger={}", e.file_name(), rd("brightness"), rd("max_brightness"), rd("trigger"));
+            }
+        }
         KoboHw { warned: HashSet::new(), warmth: Path::new(LIGHT_MIXER).exists() }
     }
 
@@ -112,6 +119,14 @@ impl Hw for KoboHw {
                 (f.len() > 5 && f[5] != "0").then(|| format!("{}({})", f[0], f[2]))
             })
             .collect();
+        let irq = rd("/sys/power/pm_wakeup_irq");
+        let irq_line = std::fs::read_to_string("/proc/interrupts")
+            .unwrap_or_default()
+            .lines()
+            .find(|l| l.trim_start().starts_with(&format!("{irq}:")))
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        log!("hw: wakeup irq line: {irq_line}");
         log!(
             "hw: suspend returned ok={} after {slept}s wall; wakeup_irq={} wakeup_count={} battery={} ac_online={} active={:?}",
             r.is_ok(),

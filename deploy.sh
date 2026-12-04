@@ -23,4 +23,4 @@ find "$F/fonts" -name '._*' -delete
 rm -f "$F/ssh.sh" "$F/ssh.log" "$F/authorized_keys" "$K/.adds/koreader/settings/SSH/authorized_keys"
 rm -f "$F"/._* "$F"/boot/._* "$K/.adds/nm/._folio"
 sync
-echo "Deployed. Eject the Kobo, then tap More > Folio."
+echo "Deployed. Eject the Kobo; Folio restarts into the new build by itself."

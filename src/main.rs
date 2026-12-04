@@ -40,6 +40,7 @@ struct Args {
     dump_toc: Option<PathBuf>,
     fake_usb_fail: bool,
     boot: bool,
+    reloaded: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -55,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
         dump_toc: None,
         fake_usb_fail: false,
         boot: false,
+        reloaded: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -69,6 +71,9 @@ fn parse_args() -> Result<Args, String> {
             "--no-png" => a.no_png = true,
             "--fake-usb-fail" => a.fake_usb_fail = true,
             "--boot" => a.boot = true,
+            // Restarted by the launcher after a new build arrived over USB: nobody is booting, so
+            // skip the finger-hold check.
+            "--reloaded" => a.reloaded = true,
             "--script" => a.script = Some(val("--script")?),
             "--dump-toc" => a.dump_toc = Some(val("--dump-toc")?.into()),
             other => return Err(format!("unknown argument {other:?}")),
@@ -167,7 +172,7 @@ fn main() {
         log!("state dir {}: {e}", state_dir.display());
     }
 
-    if args.boot {
+    if args.boot && !args.reloaded {
         // Before anything is drawn: hold a finger on the screen while booting to get Kobo.
         let host = args.png.is_some() || args.no_png;
         let held = if host { script_holds(args.script.as_deref()) } else { finger_held() };
