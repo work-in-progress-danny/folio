@@ -1,0 +1,8 @@
+# Folio root hook: run /usr/local/folio/hook.sh as root from udev.
+#
+# GUESS (firmware 4.46, inferred from the 4.41 start-up script): on this platform udevd is
+# started without an early coldplug, and Kobo's start-up script ends with `udevadm trigger &`
+# once /mnt/onboard is mounted. That late "change" event for every device is what matches
+# loop0 here. It may fire more than once; hook-run.sh takes a per-boot lock.
+# hook.sh returns at once and detaches the worker, so udev is never held up or killed.
+KERNEL=="loop0", RUN+="/bin/sh /usr/local/folio/hook.sh"
