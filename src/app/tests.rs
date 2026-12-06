@@ -47,6 +47,11 @@ fn run_with(tag: &str, script: &str, initial: Option<&str>, book: bool) -> Run {
 
 /// Like `run_with`, with Wi-Fi transfer installed (or not).
 fn run_full(tag: &str, script: &str, initial: Option<&str>, book: bool, wifi_available: bool) -> Run {
+    run_full_hw(tag, script, initial, book, wifi_available, &mut FakeHw::new())
+}
+
+/// Like `run_full`, on the given fake hardware.
+fn run_full_hw(tag: &str, script: &str, initial: Option<&str>, book: bool, wifi_available: bool, hw: &mut FakeHw) -> Run {
     let dir = std::env::temp_dir().join(format!("folio-app-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("root")).unwrap();
@@ -61,12 +66,11 @@ fn run_full(tag: &str, script: &str, initial: Option<&str>, book: bool, wifi_ava
     let mut display = Snap { last: None };
     let mut input = ScriptInput::parse(script, None).unwrap();
     let fonts = gfx::Fonts::new(gfx::discover(&dir.join("nofonts")), gfx::BUILTIN_NAME).unwrap();
-    let mut hw = FakeHw::new();
     let usb = Box::new(crate::usb::FakeUsb { shared: Default::default() });
     let mut wifi = crate::wifi::FakeWifi::new(false);
     wifi.available = wifi_available;
     let wifi = Box::new(wifi);
-    let mut app = App::new(&mut display, &mut input, fonts, dir.join("root"), dir.join("state"), usb, wifi, &mut hw);
+    let mut app = App::new(&mut display, &mut input, fonts, dir.join("root"), dir.join("state"), usb, wifi, hw);
     let code = app.run(book.then_some(epub));
     let trace = std::mem::take(&mut app.trace);
     let count = std::fs::read_to_string(dir.join("state/boot-count")).ok();
@@ -278,4 +282,55 @@ fn power_hold_powers_off_from_the_library_and_a_book() {
 fn power_hold_in_the_menu_still_powers_off() {
     let r = run("ph-menu", &format!("{OPEN_MENU};powerhold"), None);
     assert_eq!(r.code, 44);
+}
+
+// Empty battery.
+
+fn battery(percent: Option<u32>, charging: bool) -> crate::hw::Battery {
+    crate::hw::Battery { percent, charging }
+}
+
+#[test]
+fn empty_battery_at_startup_powers_off_with_the_battery_screen() {
+    let mut hw = FakeHw::new();
+    hw.battery = battery(Some(3), false);
+    let r = run_full_hw("bat-start", "tick;tick", None, false, true, &mut hw);
+    assert_eq!(r.code, EXIT_POWER_OFF);
+    assert!(r.settings.is_some(), "state is saved first");
+    // Not the "Powered off" screen of a power-key hold.
+    let held = run_with("bat-held", "powerhold", None, false);
+    assert_ne!(r.last, held.last);
+    assert!(gray_count(&r.last, 0) > 0);
+    assert!(hw.alarm.is_none());
+}
+
+#[test]
+fn battery_levels_that_do_not_power_off() {
+    for b in [battery(Some(3), true), battery(Some(4), false), battery(None, false), battery(Some(0), true)] {
+        let mut hw = FakeHw::new();
+        hw.battery = b;
+        let r = run_full_hw("bat-ok", &"tick;".repeat(130), None, false, true, &mut hw);
+        assert_eq!(r.code, 0, "{b:?}");
+    }
+}
+
+#[test]
+fn battery_dropping_while_reading_powers_off_within_a_minute_and_saves_the_position() {
+    // How many reads the start-up takes, so the drop comes right after it.
+    let mut probe = FakeHw::new();
+    run_full_hw("bat-probe", "next:1", None, true, true, &mut probe);
+    let startup = probe.battery_reads;
+    let mut hw = FakeHw::new();
+    hw.battery_drop = Some((startup, battery(Some(3), false)));
+    let script = format!("next:1;{}", "tick;".repeat(59));
+    // 59 ticks: not due yet.
+    let early = run_full_hw("bat-early", &script, None, true, true, &mut hw);
+    assert_eq!(early.code, 0);
+    // The 60th tick reads it and powers off; the later events are never read.
+    let mut hw = FakeHw::new();
+    hw.battery_drop = Some((startup, battery(Some(3), false)));
+    let r = run_full_hw("bat-drop", &format!("{script}tick;tap:5,5;tap:5,5;next:1"), None, true, true, &mut hw);
+    assert_eq!(r.code, EXIT_POWER_OFF);
+    let state = r.state.unwrap_or_default();
+    assert!(state.contains("tiny.epub\t0\t21\t0\t"), "position saved: {state:?}");
 }

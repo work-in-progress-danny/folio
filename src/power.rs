@@ -23,6 +23,10 @@ const BACKOFF_TICKS: u32 = 30;
 const MIN_ALARM_SECS: u64 = 5;
 /// Minimum ticks (seconds) between status refreshes.
 pub const STATUS_GATE_TICKS: u32 = 60;
+/// At or below this charge, not charging, Folio saves and powers off cleanly.
+pub const BATTERY_EMPTY_PCT: u32 = 3;
+/// Awake, the battery is read about once this many ticks (seconds).
+pub const BATTERY_CHECK_TICKS: u32 = 60;
 
 pub enum Intercept {
     /// Handled here.
@@ -296,35 +300,63 @@ pub enum SleepEnd {
     PowerOff,
 }
 
+/// Which message the power-off screen shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OffScreen {
+    /// Power key held, or asleep past `power_off_min`.
+    Powered,
+    /// The battery ran down.
+    BatteryEmpty,
+}
+
 /// Full-screen message shown just before the launcher powers the device off.
-fn draw_power_off_screen(ctx: &mut Ctx) {
+fn draw_power_off_screen(ctx: &mut Ctx, kind: OffScreen) {
     ctx.clear();
     let (w, h) = (ctx.w(), ctx.h());
-    ctx.text_centered(Face::Bold, 56.0, 0, w, h / 2 - 20, "Powered off");
-    ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, "Hold the power button to start");
+    let (title, sub) = match kind {
+        OffScreen::Powered => ("Powered off", "Hold the power button to start"),
+        OffScreen::BatteryEmpty => ("Battery empty", "Charge the Kobo, then hold the power button to start"),
+    };
+    ctx.text_centered(Face::Bold, 56.0, 0, w, h / 2 - 20, title);
+    ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, sub);
 }
 
 /// Show the power-off screen; the caller then exits with `EXIT_POWER_OFF`.
-fn show_power_off(ctx: &mut Ctx) {
+fn show_power_off(ctx: &mut Ctx, kind: OffScreen) {
     // An armed alarm could switch the device straight back on.
     ctx.hw.clear_wake_alarm();
-    draw_power_off_screen(ctx);
+    draw_power_off_screen(ctx, kind);
     ctx.present_all(Refresh::Full);
 }
 
 fn power_off(ctx: &mut Ctx) -> SleepEnd {
     log!("sleep: power-off deadline reached");
-    show_power_off(ctx);
+    show_power_off(ctx, OffScreen::Powered);
     SleepEnd::PowerOff
 }
 
-/// Power off by hand (power key held): persist state as a sleep entry does, then show the
-/// power-off screen. The caller exits with `EXIT_POWER_OFF`.
-pub fn power_off_now(ctx: &mut Ctx, view: &mut dyn View) {
-    log!("power: long press, powering off");
+/// Power off by hand or on an empty battery: persist state as a sleep entry does, then show
+/// the power-off screen. The caller exits with `EXIT_POWER_OFF`.
+pub fn power_off_now(ctx: &mut Ctx, view: &mut dyn View, kind: OffScreen) {
+    if kind == OffScreen::Powered {
+        log!("power: long press, powering off");
+    }
     view.on_sleep(ctx);
     ctx.settings.save();
-    show_power_off(ctx);
+    show_power_off(ctx, kind);
+}
+
+/// True if the battery is at or below `BATTERY_EMPTY_PCT` and not charging (an unreadable
+/// level never counts). Logs when it is. Never call while the storage is exported.
+pub fn battery_empty(ctx: &mut Ctx) -> bool {
+    let b = ctx.hw.battery();
+    match b.percent {
+        Some(p) if p <= BATTERY_EMPTY_PCT && !b.charging => {
+            log!("power: battery at {p}%, powering off");
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Stay on the sleep screen for `BACKOFF_TICKS` ticks. `Some` = a real wake or Quit ended it early.
@@ -403,6 +435,11 @@ pub fn sleep(
             Ok(Suspend::Aborted) => {
                 log!("sleep: woken by power key or cover (before suspend)");
                 break;
+            }
+            Ok(Suspend::Slept) if battery_empty(ctx) => {
+                // State was saved on the way in; whatever woke the device, do not run on.
+                show_power_off(ctx, OffScreen::BatteryEmpty);
+                return SleepEnd::PowerOff;
             }
             Ok(Suspend::Slept) => match wait_wake(input) {
                 Wake::Real => {
@@ -857,5 +894,44 @@ mod tests {
         // The fake clock does not move without suspend, so the deadline is still ahead: second try.
         assert_eq!(hw.suspends, 2);
         assert_eq!(r.code, 0);
+    }
+
+    // Empty battery.
+
+    fn bat(percent: u32) -> Battery {
+        Battery { percent: Some(percent), charging: false }
+    }
+
+    #[test]
+    fn real_wake_with_an_empty_battery_powers_off_instead_of_redrawing() {
+        let mut hw = FakeHw::new();
+        hw.battery_after_suspend = Some(bat(2));
+        let r = run("bat-wake", "power;power;tick", &mut hw, None);
+        assert_eq!(r.code, crate::app::EXIT_POWER_OFF);
+        assert_eq!(hw.suspends, 1);
+        // enter, sleep screen, battery screen; the view is not redrawn, the light stays off.
+        assert_eq!(r.modes(), [Refresh::Full; 3]);
+        assert_eq!(hw.brightness, 0);
+        assert!(hw.alarm.is_none());
+    }
+
+    #[test]
+    fn spurious_wake_with_an_empty_battery_powers_off_too() {
+        let mut hw = FakeHw::new();
+        hw.battery_after_suspend = Some(bat(3));
+        // No power key afterwards: the wake would be spurious (and the sleep would go on).
+        let r = run("bat-spurious", "power;tick;tick;tick;tick", &mut hw, None);
+        assert_eq!(r.code, 44);
+        assert_eq!(hw.suspends, 1);
+    }
+
+    #[test]
+    fn wake_with_a_battery_above_the_limit_carries_on() {
+        let mut hw = FakeHw::new();
+        hw.battery_after_suspend = Some(bat(4));
+        let r = run("bat-ok", "power;power;tick", &mut hw, None);
+        assert_eq!(r.code, 0);
+        assert_eq!(hw.brightness, 20);
+        assert_eq!(r.frames.len(), 3);
     }
 }

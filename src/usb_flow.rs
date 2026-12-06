@@ -1,7 +1,7 @@
 //! The USB transfer state machine, handled centrally in `App` (not per view).
 //!
 //! Normal -> Transfer only from the USB menu button, and straight away when a computer is
-//! attached (a cable plugged in never starts anything by itself); Transfer -> Normal (or Fail
+//! attached (a cable plugged in never starts anything by itself); Transfer -> Normal (Disconnect asks first, via Confirm; or Fail
 //! on a failed disable); a failed enable shows Fail and returns to Normal on Back. The button
 //! without a computer shows the no-cable Prompt: Try anyway -> Transfer, Back -> Normal.
 
@@ -10,7 +10,7 @@ use crate::library_view::LibraryView;
 use crate::settings::Settings;
 use crate::state::State;
 use crate::ui::*;
-use crate::usb_view::{FailKind, FailView, PromptView, StatusView, TransferView};
+use crate::usb_view::{ConfirmView, FailKind, FailView, PromptView, StatusView, TransferView};
 
 /// Consecutive Ticks without power before transfer mode is left (debounce).
 const UNPLUG_TICKS: u32 = 2;
@@ -21,6 +21,8 @@ pub enum Mode {
     /// The no-cable prompt opened from the Library menu.
     Prompt,
     Transfer,
+    /// "Disconnect without ejecting?" over the transfer: the storage is still exported.
+    Confirm,
     /// A failed enable (`disable == false`) or disable.
     Fail { disable: bool },
 }
@@ -49,7 +51,7 @@ impl App<'_> {
     /// Handle a Tick centrally. Returns true if it was consumed (the view changed).
     pub(crate) fn usb_tick(&mut self, view: &mut Box<dyn View>) -> bool {
         match self.uf.mode {
-            Mode::Transfer => {
+            Mode::Transfer | Mode::Confirm => {
                 if self.usb.power_present() {
                     self.uf.absent_ticks = 0;
                 } else {
@@ -86,6 +88,18 @@ impl App<'_> {
             }
             Action::UsbTransfer => self.start_transfer(view, parent),
             Action::UsbDismiss => self.dismiss(view, parent),
+            Action::UsbAskDisconnect => {
+                self.uf.mode = Mode::Confirm;
+                *view = Box::new(ConfirmView);
+                self.note("confirm");
+                view.enter(&mut self.ctx);
+            }
+            Action::UsbKeep => {
+                self.uf.mode = Mode::Transfer;
+                *view = Box::new(TransferView);
+                self.note("transfer");
+                view.enter(&mut self.ctx);
+            }
             Action::UsbDisconnect | Action::UsbRetry => self.leave_transfer(view),
             _ => {}
         }
@@ -200,6 +214,9 @@ mod tests {
     const CHARGE: &str = "tap:536,900";
     const DISCONNECT: &str = "tap:536,850";
     const BACK: &str = "tap:536,1150";
+    // On the "Disconnect without ejecting?" screen: Back and Disconnect anyway.
+    const KEEP: &str = "tap:536,875";
+    const ANYWAY: &str = "tap:536,1075";
 
     fn usb_btn() -> String {
         crate::menu::tap_button(true, crate::menu::LibButton::Usb)
@@ -298,8 +315,8 @@ mod tests {
     #[test]
     fn unplug_during_transfer_leaves_after_debounce() {
         // One missed Tick is a blip: still in transfer mode.
-        let (_, trace, calls) = run(&format!("usbplug;{};usbunplug;usbplug;{DISCONNECT};quit", usb_btn()), false);
-        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
+        let (_, trace, calls) = run(&format!("usbplug;{};usbunplug;usbplug;{DISCONNECT};{ANYWAY};quit", usb_btn()), false);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
         // Two in a row: leave without any tap.
         let (code, trace, calls) = run(&format!("usbplug;{};usbunplug;tick;power;quit", usb_btn()), false);
@@ -309,25 +326,64 @@ mod tests {
     }
 
     #[test]
-    fn transfer_mode_ignores_other_input() {
-        let (code, trace, calls) = run(&format!("usbplug;{};power;swipeleft;tap:5,5;tick;{DISCONNECT};quit", usb_btn()), false);
+    fn disconnect_asks_first_and_back_keeps_the_transfer() {
+        let (code, trace, calls) = run(&format!("usbplug;{};{DISCONNECT};tick;{KEEP};tick;usbeject;quit", usb_btn()), false);
         assert_eq!(code, 0);
-        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "transfer", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+        // Power, cover and stray taps do nothing while the question is up.
+        let (_, trace, calls) = run(&format!("usbplug;{};{DISCONNECT};power;powerhold;coverclose;tap:5,5;tick;{KEEP};usbeject;quit", usb_btn()), false);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "transfer", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+    }
+
+    #[test]
+    fn disconnect_anyway_disables_and_shows_the_library() {
+        let (code, trace, calls) = run(&format!("usbplug;{};{DISCONNECT};{ANYWAY};quit", usb_btn()), false);
+        assert_eq!(code, 0);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+    }
+
+    #[test]
+    fn eject_while_the_question_is_up_ends_normally() {
+        let (code, trace, calls) = run(&format!("usbplug;{};{DISCONNECT};usbeject;power;quit", usb_btn()), false);
+        assert_eq!(code, 0);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+    }
+
+    #[test]
+    fn unplug_while_the_question_is_up_ends_after_the_debounce() {
+        // One missed Tick is a blip: still asking (the Back then proves the transfer goes on).
+        let (_, trace, calls) = run(&format!("usbplug;{};{DISCONNECT};usbunplug;usbplug;{KEEP};quit", usb_btn()), false);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "transfer", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+        let (_, trace, calls) = run(&format!("usbplug;{};{DISCONNECT};usbunplug;tick;{KEEP}", usb_btn()), false);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+    }
+
+    #[test]
+    fn transfer_mode_ignores_other_input() {
+        let (code, trace, calls) = run(&format!("usbplug;{};power;swipeleft;tap:5,5;tick;{DISCONNECT};{ANYWAY};quit", usb_btn()), false);
+        assert_eq!(code, 0);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
     }
 
     #[test]
     fn transfer_mode_ignores_a_power_hold() {
-        let (code, trace, calls) = run(&format!("usbplug;{};powerhold;power;tick;{DISCONNECT};quit", usb_btn()), false);
+        let (code, trace, calls) = run(&format!("usbplug;{};powerhold;power;tick;{DISCONNECT};{ANYWAY};quit", usb_btn()), false);
         assert_eq!(code, 0);
-        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
+        assert_eq!(trace, ["preparing", "transfer", "confirm", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
     }
 
     #[test]
     fn manual_prompt_without_cable_can_try_anyway() {
-        let (_, trace, calls) = run(&format!("{};{TRANSFER};{DISCONNECT};quit", usb_btn()), false);
-        assert_eq!(trace, ["prompt-nocable", "preparing", "transfer", "finishing", "library"]);
+        let (_, trace, calls) = run(&format!("{};{TRANSFER};{DISCONNECT};{ANYWAY};quit", usb_btn()), false);
+        assert_eq!(trace, ["prompt-nocable", "preparing", "transfer", "confirm", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
     }
 
@@ -343,6 +399,31 @@ mod tests {
                 assert!(calls.is_empty());
                 assert_eq!(hw.brightness, 0, "still asleep");
             }
+        }
+    }
+
+    #[test]
+    fn an_empty_battery_waits_for_the_end_of_the_transfer() {
+        let low = crate::hw::Battery { percent: Some(2), charging: false };
+        // The start-up check reads the battery once; it runs dry right after.
+        let mut probe = crate::hw::fake::FakeHw::new();
+        run_hw("quit", false, &mut probe);
+        let after_startup = probe.battery_reads;
+        for confirm in [false, true] {
+            let mut hw = crate::hw::fake::FakeHw::new();
+            hw.battery_drop = Some((after_startup, low));
+            let ask = if confirm { format!("{DISCONNECT};") } else { String::new() };
+            // Plenty of ticks in transfer mode, then the eject: the library comes up first.
+            let script = format!("usbplug;{};{}{ask}usbeject;tick;tick;tap:5,5", usb_btn(), "tick;".repeat(130));
+            let (code, trace, calls) = run_hw(&script, false, &mut hw);
+            assert_eq!(code, crate::app::EXIT_POWER_OFF, "confirm={confirm}");
+            let want: &[&str] = if confirm {
+                &["preparing", "transfer", "confirm", "finishing", "library"]
+            } else {
+                &["preparing", "transfer", "finishing", "library"]
+            };
+            assert_eq!(trace, want);
+            assert_eq!(calls, ["enable", "disable"]);
         }
     }
 }

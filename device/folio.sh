@@ -4,8 +4,38 @@
 #  - with --boot, from /usr/local/folio/boot-gate.sh at power-on (Nickel never started): stop the
 #    boot animation, run Folio, then start Nickel.
 # Either way, ANY exit of Folio ends by handing over to nickel.sh. That is the safety net.
+
+# What to do once Folio has exited: after_exit RC BOOT CRASHES MOUNTED prints one of
+#   clean     0 or 42: Folio ended by itself
+#   poweroff  44
+#   reload    43
+#   relaunch  a crash (any other status) during a boot launch, fewer than 3 crashes so far
+#             this boot, and /mnt/onboard mounted: start Folio again
+#   kobo      a crash that may not be relaunched: hand over to Kobo's software
+# BOOT is 0 or 1, CRASHES the relaunches already done since power-on, MOUNTED 0 or 1.
+# tests/folio_sh_test.sh sources this file with FOLIO_SH_SOURCE_ONLY=1 to test it.
+MAX_RELAUNCH=3
+after_exit() {
+    case $1 in
+        0 | 42) echo clean ;;
+        44) echo poweroff ;;
+        43) echo reload ;;
+        *)
+            if [ "$2" = 1 ] && [ "$3" -lt "$MAX_RELAUNCH" ] && [ "$4" = 1 ]; then
+                echo relaunch
+            else
+                echo kobo
+            fi
+            ;;
+    esac
+}
+[ -n "$FOLIO_SH_SOURCE_ONLY" ] && return 0
+
 D=/mnt/onboard/.adds/folio
 R=/tmp/folio
+# Crash relaunches done since power-on. In tmpfs outside $R, so it survives the exec and is
+# gone after a real restart.
+CRASH_FILE=/tmp/folio-crashes
 
 # Folio must not hold /mnt/onboard busy: USB transfer mode unmounts that partition. So this
 # script re-runs itself from tmpfs (a shell keeps its script file open), and Folio, its USB
@@ -147,7 +177,9 @@ fi
 # Folio ended by itself (0 = Kobo button, 42 = finger held at boot), so this boot reached
 # Kobo's software: it was not a crash or hang loop. Clear the gate's counter (the gate counts
 # an attempt before launching; only a hang or crash before this point should leave it set).
-if [ "$BOOT" = 1 ] && { [ "$RC" = 0 ] || [ "$RC" = 42 ]; }; then
+# 44 counts too: a power-off (button held, long sleep, empty battery) is deliberate, and two of
+# them soon after boot must not look like two failed starts.
+if [ "$BOOT" = 1 ] && { [ "$RC" = 0 ] || [ "$RC" = 42 ] || [ "$RC" = 44 ]; }; then
     echo "=== boot: clean exit, clearing boot-count" >> "$LOG"
     echo 0 > "$D/boot-count.tmp" && mv "$D/boot-count.tmp" "$D/boot-count"
 fi
@@ -157,11 +189,19 @@ cd "$D" || exit 1
 cat "$LOG" >> folio.log && : > "$LOG"
 sync
 
+CRASHES=0
+[ -r "$CRASH_FILE" ] && read -r CRASHES < "$CRASH_FILE"
+case "$CRASHES" in '' | *[!0-9]*) CRASHES=0 ;; esac
+[ "${#CRASHES}" -gt 3 ] && CRASHES=999
+MOUNTED=0
+grep -q ' /mnt/onboard ' /proc/mounts && MOUNTED=1
+ACTION=$(after_exit "$RC" "$BOOT" "$CRASHES" "$MOUNTED")
+
 # 44 = Folio slept past its power-off deadline and drew the "Powered off" screen. Shut down
 # and never fall through to Kobo's software while the system goes down (block after a successful
 # poweroff). If poweroff is missing or fails and we are still running 30 s later, carry on to the
 # normal hand-over below.
-if [ "$RC" = 44 ]; then
+if [ "$ACTION" = poweroff ]; then
     echo "=== powering off" >> folio.log
     sync
     # Leave the partition before the system goes down. Kobo's rcS runs dosfsck on it at every
@@ -192,13 +232,33 @@ fi
 # 43 = Folio found a new build on the partition after USB transfer. Start again from the
 # partition's copy of this script, so a new launcher is picked up too. If the new build is
 # broken it exits with something else and we fall through to Kobo's software as usual.
-if [ "$RC" = 43 ] && [ -s "$D/folio.sh" ] && [ -s "$D/folio" ]; then
+if [ "$ACTION" = reload ] && [ -s "$D/folio.sh" ] && [ -s "$D/folio" ]; then
     echo "=== reloading into the new build" >> folio.log
     cd /
     if [ "$BOOT" = 1 ]; then
         exec /bin/sh "$D/folio.sh" --boot --reloaded
     else
         exec /bin/sh "$D/folio.sh" --reloaded
+    fi
+fi
+
+# A crash during a boot launch: start Folio again rather than land in Kobo's software, at most
+# 3 times since power-on (the counter is only reset by a restart). boot-count is not touched
+# here: only the boot gate raises it, so relaunches do not use up its two-attempt allowance.
+# --reloaded makes Folio skip its boot-time held-finger check.
+if [ "$BOOT" = 1 ] && [ "$ACTION" = relaunch ]; then
+    CRASHES=$((CRASHES + 1))
+    echo "=== folio crashed with status $RC, relaunch $CRASHES of $MAX_RELAUNCH" >> folio.log
+    echo "$CRASHES" > "$CRASH_FILE"
+    sleep 1
+    cd /
+    exec /bin/sh "$D/folio.sh" --boot --reloaded
+fi
+if [ "$BOOT" = 1 ] && [ "$ACTION" = kobo ]; then
+    if [ "$CRASHES" -ge "$MAX_RELAUNCH" ]; then
+        echo "=== folio crashed $MAX_RELAUNCH times since boot, handing over to Kobo's software" >> folio.log
+    elif [ "$MOUNTED" != 1 ]; then
+        echo "=== folio crashed with status $RC, /mnt/onboard not mounted, handing over to Kobo's software" >> folio.log
     fi
 fi
 

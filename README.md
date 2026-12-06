@@ -195,6 +195,11 @@ Literata 7pt, Source Serif 4 and Sourcerer.
 - Holding the power button for two seconds powers the device off, as soon as
   the two seconds are up. It saves the reading position and shows
   "Powered off". The USB and Wi-Fi screens ignore the button.
+- At 3% battery or less (and not charging) Folio saves the reading position
+  and powers off the same way, showing "Battery empty / Charge the Kobo, then
+  hold the power button to start". It checks at start-up, about once a minute
+  while awake and after every wake from sleep, but never during USB or Wi-Fi
+  transfer (it checks again when they end).
 - While charging, Folio shows the sleep screen with the light off but does
   not suspend, because suspending on external power hangs this device's
   kernel.
@@ -208,7 +213,10 @@ plugged into a computer (with no computer it says so and offers **Try
 anyway**). Plugging a cable in, to a computer or a charger, awake or asleep,
 does nothing by itself. In transfer mode the user partition is unmounted on
 the device and exported as a USB drive. To finish, eject the drive on the
-computer (recommended), unplug the cable, or tap **Disconnect**. Folio then
+computer (recommended) or unplug the cable; Folio then returns to the library by
+itself. **Disconnect** on the transfer screen first asks "Disconnect without
+ejecting?" (**Back** or **Disconnect anyway**), because disconnecting before the
+computer has ejected the drive can damage files still being copied. Folio then
 checks the file system, remounts it and rescans the library.
 
 Eject before unplugging. Both sides must not write to the partition at once.

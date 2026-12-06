@@ -20,12 +20,18 @@ const WAKE_ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 /// `mem` writes are refused (EPERM) until the e-ink driver's pipeline has gone idle.
 const SUSPEND_TRIES: u32 = 15;
 const SUSPEND_RETRY_MS: u64 = 400;
+/// Fixed wait between writing state-extended=1 and the first "mem" write (Plato and KOReader
+/// both use 2 s), or the shortened one of the `fast-suspend` experiment.
+const SUSPEND_WAIT_MS: u64 = 2000;
+const SUSPEND_WAIT_FAST_MS: u64 = 300;
 /// Longest stretch of suspend entry without polling the abort check.
 const ABORT_SLICE_MS: u64 = 100;
 
 pub struct KoboHw {
     warned: HashSet<&'static str>,
     warmth: bool,
+    /// The fixed wait before the first "mem" write.
+    suspend_wait_ms: u64,
 }
 
 impl KoboHw {
@@ -45,10 +51,16 @@ impl KoboHw {
                 log!("hw: led: write {value:?} to {file}: {e}");
             }
         }
-        let mut hw = KoboHw { warned: HashSet::new(), warmth: Path::new(LIGHT_MIXER).exists() };
+        let mut hw = KoboHw { warned: HashSet::new(), warmth: Path::new(LIGHT_MIXER).exists(), suspend_wait_ms: SUSPEND_WAIT_MS };
         // A stale alarm from an earlier run must not wake or power anything unexpectedly.
         hw.clear_wake_alarm();
         hw
+    }
+
+    /// The `fast-suspend` experiment: wait `SUSPEND_WAIT_FAST_MS` instead of 2 s before the first "mem" write.
+    pub fn set_fast_suspend(&mut self) {
+        self.suspend_wait_ms = SUSPEND_WAIT_FAST_MS;
+        log!("hw: fast-suspend flag present, fixed wait {SUSPEND_WAIT_FAST_MS} ms");
     }
 
     /// Log a failure once per `key`.
@@ -144,7 +156,7 @@ impl Hw for KoboHw {
         // Flag subsystems (touch panel etc.) for suspend.
         self.write("state-extended", STATE_EXTENDED, "1")?;
         // Both reference sequences sleep 2 s between the two writes ("because of reasons").
-        if sleep_abortable(2000, abort) {
+        if sleep_abortable(self.suspend_wait_ms, abort) {
             return aborted(self, true);
         }
         // SAFETY: sync() takes no arguments and has no failure mode.

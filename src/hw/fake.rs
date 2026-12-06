@@ -5,6 +5,12 @@ use std::collections::VecDeque;
 
 pub struct FakeHw {
     pub battery: Battery,
+    /// Number of `battery` calls so far.
+    pub battery_reads: u32,
+    /// Tests: once `battery_reads` has reached `.0`, `battery` becomes `.1` (a scripted drop).
+    pub battery_drop: Option<(u32, Battery)>,
+    /// Tests: the battery reading right after the next `suspend` returns.
+    pub battery_after_suspend: Option<Battery>,
     pub warmth_supported: bool,
     pub time: Option<(u32, u32)>,
     pub brightness: u32,
@@ -27,6 +33,9 @@ impl FakeHw {
     pub fn new() -> FakeHw {
         FakeHw {
             battery: Battery { percent: Some(87), charging: false },
+            battery_reads: 0,
+            battery_drop: None,
+            battery_after_suspend: None,
             warmth_supported: true,
             time: Some((9, 41)),
             brightness: 0,
@@ -61,6 +70,13 @@ impl FakeHw {
 
 impl Hw for FakeHw {
     fn battery(&mut self) -> Battery {
+        if let Some((after, b)) = self.battery_drop {
+            if self.battery_reads >= after {
+                self.battery = b;
+                self.battery_drop = None;
+            }
+        }
+        self.battery_reads += 1;
         self.battery
     }
 
@@ -85,6 +101,9 @@ impl Hw for FakeHw {
         }
         self.suspends += 1;
         self.now += self.suspend_advance_secs;
+        if let Some(b) = self.battery_after_suspend.take() {
+            self.battery = b;
+        }
         self.note("suspend".to_string());
         self.suspend_results.pop_front().unwrap_or(Ok(())).map(|()| Suspend::Slept)
     }

@@ -37,7 +37,13 @@ menu_item : main : Folio : cmd_spawn : quiet : exec /mnt/onboard/.adds/folio/fol
 | `42` | Finger held at boot | Start Nickel |
 | `43` | New build on the partition | Run the new `folio.sh --reloaded` |
 | `44` | Power button held for two seconds, or asleep past the power-off time | `poweroff` |
-| other | Crash or error | Start Nickel |
+| other | Crash or error | At boot (`--boot`): wait 1 s and run `folio.sh --boot --reloaded` again, at most 3 times since power-on, if `/mnt/onboard` is mounted; otherwise (or from the menu) start Nickel |
+
+The relaunch count is kept in `/tmp/folio-crashes` (tmpfs, so a restart resets
+it). Each relaunch logs `=== folio crashed with status N, relaunch K of 3`; the
+crash after the third logs `=== folio crashed 3 times since boot, handing over
+to Kobo's software`. A relaunch does not change `boot-count`: only the boot gate
+raises it. `sh tests/folio_sh_test.sh` tests the decision.
 
 Every path ends in `nickel.sh`, which recreates what the Kobo start-up
 script sets up (paths, the hardware-status pipe, Wi-Fi down, the boot
@@ -256,6 +262,10 @@ charger by extcon `USB=1` or `charger_type` `SDP`/`CDP` (see
 architecture.md).
 
 ## Wi-Fi transfer
+
+`deploy.sh` installs the Wi-Fi scripts only when run as `FOLIO_WIFI=1 ./deploy.sh`
+(Folio shows its Wi-Fi button only when they are on the device); scripts
+already there are left alone.
 
 Wi-Fi is on only during a transfer session. Kobo's driver holds a wake lock
 while the radio is powered, which stops the device sleeping (see step 5 of

@@ -343,6 +343,10 @@ pub enum Action {
     UsbTransfer,
     UsbDismiss,
     UsbDisconnect,
+    /// The transfer screen's Disconnect: ask first ("Disconnect anyway" is `UsbDisconnect`).
+    UsbAskDisconnect,
+    /// "Back" on that question: return to the transfer screen.
+    UsbKeep,
     UsbRetry,
     /// Wi-Fi transfer (handled centrally in `App`): open it, finish it, leave a failure screen.
     OpenWifi,

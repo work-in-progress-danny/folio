@@ -139,12 +139,16 @@ fn device_wifi(_exe_dir: &std::path::Path) -> Box<dyn wifi::Wifi> {
 }
 
 #[cfg(target_os = "linux")]
-fn device_hw() -> Box<dyn Hw> {
-    Box::new(hw::kobo::KoboHw::new())
+fn device_hw(fast_suspend: bool) -> Box<dyn Hw> {
+    let mut hw = hw::kobo::KoboHw::new();
+    if fast_suspend {
+        hw.set_fast_suspend();
+    }
+    Box::new(hw)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn device_hw() -> Box<dyn Hw> {
+fn device_hw(_fast_suspend: bool) -> Box<dyn Hw> {
     Box::new(hw::fake::FakeHw::new())
 }
 
@@ -271,7 +275,7 @@ fn main() {
     } else {
         device_wifi(&exe_dir)
     };
-    let mut hw: Box<dyn Hw> = if args.png.is_some() || args.no_png { Box::new(hw::fake::FakeHw::from_env()) } else { device_hw() };
+    let mut hw: Box<dyn Hw> = if args.png.is_some() || args.no_png { Box::new(hw::fake::FakeHw::from_env()) } else { device_hw(state_dir.join("fast-suspend").exists()) };
     let mut app = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb, wifi, hw.as_mut());
     let code = app.run(book);
     log!("exiting with {code}");

@@ -37,13 +37,13 @@ Each screen implements `View` (`src/ui.rs`): `enter` draws the first frame,
 - `OpenBook`, `ToLibrary` replace the current view.
 - `OpenSettings`, `OpenContents` keep the current view in a single parent
   slot; `CloseSettings`, `CloseContents` return to it.
-- `OpenUsb`, `UsbTransfer`, `UsbDismiss`, `UsbDisconnect`, `UsbRetry` go to
+- `OpenUsb`, `UsbTransfer`, `UsbDismiss`, `UsbAskDisconnect`, `UsbKeep`, `UsbDisconnect`, `UsbRetry` go to
   the USB state machine.
 - `OpenWifi`, `WifiDone`, `WifiDismiss` go to the Wi-Fi flow.
 - `Exit` ends the program.
 
 Views: `LibraryView`, `ReaderView`, `ContentsView`, `SettingsView`, the USB
-views (`PromptView`, `StatusView`, `TransferView`, `FailView`), `WifiView`
+views (`PromptView`, `StatusView`, `TransferView`, `ConfirmView`, `FailView`), `WifiView`
 and a small `ErrorView` for a book that cannot be opened. The sleep screen is drawn by
 `src/power.rs`, not by a view.
 
@@ -164,6 +164,23 @@ code 44. `PowerDown` is swallowed while awake. `sleep()` works as follows:
    `Pm` then ignores `Power` and `PowerHold` until the next `PowerDown`, so the
    release or hold of the waking press neither sleeps nor powers off.
 
+Empty battery: `power::battery_empty` is true when `percent` is `Some(p)` with
+`p <= BATTERY_EMPTY_PCT` (3) and the battery is not charging (an unreadable level
+never counts). `App::run` checks once after the first screen is drawn and on
+every `BATTERY_CHECK_TICKS`-th (60) `Tick` while awake, and `sleep()` checks every
+time a suspend returns (any wake reason) before waiting for a real wake. A hit
+calls `power_off_now` with the "Battery empty" screen and exits with code 44, as
+the power-key hold does. No check runs during USB or Wi-Fi transfer; the first
+tick after they end is due.
+
+Experiment, off by default: if a file named `fast-suspend` exists in the state
+directory (`/mnt/onboard/.adds/folio/` on the device) when Folio starts, the fixed
+wait between writing `state-extended` and the first "mem" write is 300 ms
+instead of 2000 ms (logged once as `hw: fast-suspend flag present, fixed wait 300
+ms`). The existing "mem write ok after N tries, final try began X ms after the
+first" log line shows the effect. The wake-press abort keeps polling during the
+wait.
+
 Power and cover events are ignored on the USB screens, because the user
 partition may be unmounted, and on the Wi-Fi screens, so a session is never
 cut short by sleep.
@@ -175,7 +192,11 @@ failure screen on either side. Only the USB menu button starts a transfer:
 with a host connected (`host_connected()`) it starts at once, without one it
 shows the no-cable Prompt ("Try anyway" / "Back"). Plugging a cable in does
 nothing, awake or asleep (a plug never wakes the device). Starting a transfer
-drops every view first so no file on the partition is open, then runs `usb-enable.sh`. Leaving
+drops every view first so no file on the partition is open, then runs `usb-enable.sh`. The
+transfer screen tells the user to eject on the computer; its Disconnect button
+opens `ConfirmView` ("Disconnect without ejecting?": Back / Disconnect anyway),
+`Mode::Confirm`, which is still a transfer for eject and unplug detection, sleep
+and the ignored power button. Leaving
 runs `usb-disable.sh`, reloads settings and state, and rescans the library.
 
 Host detection (`is_host` in `src/usb.rs`): a `power_supply/usb/online` file

@@ -188,14 +188,25 @@ impl<'a> App<'a> {
             None => Box::new(LibraryView::new(&mut self.ctx)),
         };
         view.enter(&mut self.ctx);
+        if power::battery_empty(&mut self.ctx) {
+            power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::BatteryEmpty);
+            return EXIT_POWER_OFF;
+        }
         // The view that opened the settings, resumed when they close.
         let mut parent: Option<Box<dyn View>> = None;
         let mut pm = power::Pm::new();
         let mut health = Health::new();
+        // Ticks since the battery was last read.
+        let mut battery_ticks = 0u32;
         loop {
             if self.reload {
                 view.on_sleep(&mut self.ctx);
                 return EXIT_RELOAD;
+            }
+            // The storage is exported during USB and Wi-Fi transfers: no battery check then, and
+            // one due as soon as they end.
+            if self.uf.mode != Mode::Normal || self.wf.mode != WifiMode::Off {
+                battery_ticks = power::BATTERY_CHECK_TICKS;
             }
             let mut ev = self.input.next_event();
             // Only the reader tells a long press from a tap; everything else (and the power
@@ -213,6 +224,16 @@ impl<'a> App<'a> {
                 pm.reset_idle();
                 continue;
             }
+            if ev == Event::Tick && self.uf.mode == Mode::Normal && self.wf.mode == WifiMode::Off {
+                battery_ticks += 1;
+                if battery_ticks >= power::BATTERY_CHECK_TICKS {
+                    battery_ticks = 0;
+                    if power::battery_empty(&mut self.ctx) {
+                        power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::BatteryEmpty);
+                        return EXIT_POWER_OFF;
+                    }
+                }
+            }
             if self.uf.mode != Mode::Normal || self.wf.mode != WifiMode::Off {
                 // USB prompt / transfer screens: never sleep here (the storage may be
                 // unmounted), and the power button and cover do nothing. The same on the
@@ -225,7 +246,7 @@ impl<'a> App<'a> {
                 match pm.filter(ev, &mut self.ctx, view.as_mut()) {
                     Intercept::Swallow => continue,
                     Intercept::PowerOff => {
-                        power::power_off_now(&mut self.ctx, view.as_mut());
+                        power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::Powered);
                         return EXIT_POWER_OFF;
                     }
                     Intercept::Sleep => {
@@ -260,7 +281,7 @@ impl<'a> App<'a> {
                     }
                     continue;
                 }
-                a @ (Action::OpenUsb | Action::UsbTransfer | Action::UsbDismiss | Action::UsbDisconnect | Action::UsbRetry) => {
+                a @ (Action::OpenUsb | Action::UsbTransfer | Action::UsbDismiss | Action::UsbDisconnect | Action::UsbAskDisconnect | Action::UsbKeep | Action::UsbRetry) => {
                     self.usb_action(a, &mut view, &mut parent);
                     continue;
                 }

@@ -118,7 +118,7 @@ impl View for TransferView {
         ctx.clear();
         let w = ctx.w();
         ctx.text_centered(Face::Bold, 56.0, 0, w, 400, "USB transfer mode");
-        draw_wrapped(ctx, 34.0, "Eject the drive on your computer, then unplug the cable, or tap Disconnect.", 490, 50, true);
+        draw_wrapped(ctx, 34.0, "Eject the Kobo on your computer and Folio returns to the library by itself.", 490, 50, true);
         ctx.button(disconnect_rect(w), "Disconnect");
         ctx.present_all(Refresh::Full);
     }
@@ -127,7 +127,46 @@ impl View for TransferView {
         match ev {
             // Quit means the input is gone; leave transfer mode properly before exiting.
             Event::Quit => Action::UsbDisconnect,
-            Event::Tap { x, y } if hit(disconnect_rect(ctx.w()), x, y) => Action::UsbDisconnect,
+            Event::Tap { x, y } if hit(disconnect_rect(ctx.w()), x, y) => Action::UsbAskDisconnect,
+            _ => Action::None,
+        }
+    }
+}
+
+/// "Disconnect" tapped before the computer ejected the drive: ask before tearing the storage away.
+pub struct ConfirmView;
+
+fn keep_rect(w: i32) -> (i32, i32, i32, i32) {
+    btn_rect(w, 800)
+}
+
+fn anyway_rect(w: i32) -> (i32, i32, i32, i32) {
+    btn_rect(w, 800 + BTN_H + 50)
+}
+
+impl View for ConfirmView {
+    fn enter(&mut self, ctx: &mut Ctx) {
+        ctx.clear();
+        let w = ctx.w();
+        ctx.text_centered(Face::Bold, 52.0, 0, w, 400, "Disconnect without ejecting?");
+        draw_wrapped(
+            ctx,
+            34.0,
+            "The computer has not ejected the Kobo. Disconnecting now can damage files that are still being copied.",
+            490,
+            50,
+            true,
+        );
+        ctx.button(keep_rect(w), "Back");
+        ctx.button(anyway_rect(w), "Disconnect anyway");
+        ctx.present_all(Refresh::Full);
+    }
+
+    fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
+        match ev {
+            Event::Quit => Action::UsbDisconnect,
+            Event::Tap { x, y } if hit(keep_rect(ctx.w()), x, y) => Action::UsbKeep,
+            Event::Tap { x, y } if hit(anyway_rect(ctx.w()), x, y) => Action::UsbDisconnect,
             _ => Action::None,
         }
     }
