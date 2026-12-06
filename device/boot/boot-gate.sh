@@ -23,6 +23,10 @@ stock() {
 # 1. /mnt/onboard is mounted by rcS long before this; if not, something is wrong.
 grep -q ' /mnt/onboard ' /proc/mounts || stock "/mnt/onboard is not mounted"
 
+# Best effort: keep what reset-guard.sh decided at this boot (it ran before the partition was
+# mounted, so it wrote to tmpfs) where it can be read over USB. Changes no decision below.
+[ -f /tmp/folio-reset-guard.log ] && [ -d "$D" ] && { cp /tmp/folio-reset-guard.log "$D/reset-guard.txt"; } 2>/dev/null
+
 # 2. Permanent opt-out, creatable over USB.
 [ -e "$D/boot-stock" ] && stock "$D/boot-stock exists"
 

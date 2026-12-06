@@ -112,6 +112,15 @@ if cp "$D/folio" "$D/usb-enable.sh" "$D/usb-disable.sh" "$R/" 2>> "$LOG"; then
 else
     echo "=== copy to $R failed, running from $D" >> "$LOG"
 fi
+# The Wi-Fi transfer scripts are copied separately: if they are missing or the copy fails, the
+# copy above (folio + USB scripts, whose fallback is to disable USB transfer) is unaffected.
+if [ "$RUN" = "$R" ]; then
+    if cp "$D/wifi-enable.sh" "$D/wifi-disable.sh" "$R/" 2>> "$LOG"; then
+        chmod 755 "$R/wifi-enable.sh" "$R/wifi-disable.sh"
+    else
+        echo "=== wifi scripts not copied to $R" >> "$LOG"
+    fi
+fi
 cd "$RUN" || exit 1
 
 [ "$BOOT" = 1 ] && set -- --boot "$@"
@@ -126,6 +135,13 @@ echo "=== folio exited with $RC" >> "$LOG"
 if ! grep -q ' /mnt/onboard ' /proc/mounts && [ -e "$R/usb-disable.sh" ]; then
     echo "=== /mnt/onboard not mounted at exit, running usb-disable.sh" >> "$LOG"
     sh "$R/usb-disable.sh" >> "$LOG" 2>&1
+fi
+
+# If Folio died during a Wi-Fi transfer session the radio is still on. wifi-disable.sh is
+# idempotent, so run it on every exit.
+if [ -e "$RUN/wifi-disable.sh" ]; then
+    echo "=== running wifi-disable.sh" >> "$LOG"
+    sh "$RUN/wifi-disable.sh" >> "$LOG" 2>&1
 fi
 
 # Folio ended by itself (0 = Kobo button, 42 = finger held at boot), so this boot reached
@@ -148,10 +164,28 @@ sync
 if [ "$RC" = 44 ]; then
     echo "=== powering off" >> folio.log
     sync
-    if poweroff >> folio.log 2>&1; then
+    # Leave the partition before the system goes down. Kobo's rcS runs dosfsck on it at every
+    # boot and offers a factory reset if the check keeps failing, so it must never be left
+    # mounted with this shell's working directory and an open log on it while power is cut.
+    # From here on nothing is written to it: poweroff's output goes to tmpfs.
+    cd /
+    i=0
+    while grep -q ' /mnt/onboard ' /proc/mounts && [ "$i" -lt 3 ]; do
+        umount /mnt/onboard >> "$LOG" 2>&1 && break
+        i=$((i + 1))
+        sleep 1
+    done
+    # Still mounted (something holds it): at least stop all writes to it.
+    grep -q ' /mnt/onboard ' /proc/mounts && mount -o remount,ro /mnt/onboard >> "$LOG" 2>&1
+    sync
+    if poweroff >> "$LOG" 2>&1; then
         while :; do sleep 60; done
     fi
     sleep 30
+    # poweroff failed: put the partition back for the hand-over below.
+    grep -q ' /mnt/onboard ' /proc/mounts || [ ! -e "$R/usb-disable.sh" ] || sh "$R/usb-disable.sh" >> "$LOG" 2>&1
+    mount -o remount,rw /mnt/onboard >> "$LOG" 2>&1
+    cd "$D" || exit 1
     echo "=== poweroff failed and still running, handing over to Kobo's software" >> folio.log
 fi
 

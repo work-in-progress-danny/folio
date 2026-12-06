@@ -10,11 +10,13 @@ export COPYFILE_DISABLE=1
 F="$K/.adds/folio"
 mkdir -p "$F"
 cp -X target/armv7-unknown-linux-musleabihf/release/folio "$F/folio"
-cp -X device/folio.sh device/nickel.sh device/usb-enable.sh device/usb-disable.sh "$F/"
+cp -X device/folio.sh device/nickel.sh device/usb-enable.sh device/usb-disable.sh \
+    device/wifi-enable.sh device/wifi-disable.sh "$F/"
 # Boot gate, installer and uninstaller (folio.sh runs them from here when a flag file asks).
 mkdir -p "$F/boot"
 cp -X device/boot/* "$F/boot/"
-cp -X device/nm-folio "$K/.adds/nm/folio"
+# NickelMenu entry, only where NickelMenu is installed (the boot gate does not need it).
+[ -d "$K/.adds/nm" ] && cp -X device/nm-folio "$K/.adds/nm/folio"
 # Candidate reading fonts, selectable inside Folio.
 mkdir -p "$F/fonts"
 cp -RX device/fonts/ "$F/fonts/"
