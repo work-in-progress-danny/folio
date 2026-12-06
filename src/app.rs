@@ -13,6 +13,8 @@ use crate::state::State;
 use crate::ui::*;
 use crate::usb::Usb;
 use crate::usb_flow::{Mode, UsbFlow};
+use crate::wifi::Wifi;
+use crate::wifi_flow::{WifiFlow, WifiMode};
 use std::path::PathBuf;
 
 /// Shown when a book cannot be opened; any tap goes back to the library.
@@ -47,7 +49,7 @@ impl View for ErrorView {
     fn event(&mut self, ev: Event, _ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit => Action::Exit,
-            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
+            Event::Tick | Event::PowerDown | Event::Power | Event::PowerHold | Event::CoverClosed | Event::CoverOpened => Action::None,
             Event::Tap { .. } | Event::LongPress { .. } | Event::SwipeLeft | Event::SwipeRight => Action::ToLibrary,
             Event::SwipeUp | Event::SwipeDown => Action::None,
         }
@@ -59,6 +61,8 @@ pub struct App<'a> {
     input: &'a mut dyn Input,
     pub(crate) usb: Box<dyn Usb>,
     pub(crate) uf: UsbFlow,
+    pub(crate) wifi: Box<dyn Wifi>,
+    pub(crate) wf: WifiFlow,
     /// Set when a new build was found on the partition after USB transfer: leave with
     /// EXIT_RELOAD so the launcher starts the new one.
     pub(crate) reload: bool,
@@ -92,7 +96,7 @@ pub fn new_build_present(state_dir: &std::path::Path) -> bool {
     if run_dir == state_dir {
         return false;
     }
-    ["folio", "folio.sh", "usb-enable.sh", "usb-disable.sh"].iter().any(|n| {
+    ["folio", "folio.sh", "usb-enable.sh", "usb-disable.sh", "wifi-enable.sh", "wifi-disable.sh"].iter().any(|n| {
         match (std::fs::read(run_dir.join(n)), std::fs::read(state_dir.join(n))) {
             (Ok(a), Ok(b)) => a != b,
             _ => false,
@@ -141,6 +145,7 @@ impl<'a> App<'a> {
         root: PathBuf,
         state_dir: PathBuf,
         usb: Box<dyn Usb>,
+        wifi: Box<dyn Wifi>,
         hw: &'a mut dyn Hw,
     ) -> App<'a> {
         let (w, h) = display.size();
@@ -148,7 +153,7 @@ impl<'a> App<'a> {
         let settings = Settings::load(&state_dir);
         let covers = crate::covers::Covers::load(&state_dir);
         let marks = crate::marks::Marks::load(&state_dir);
-        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, marks, settings, root, state_dir, hw, boot: false };
+        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, marks, settings, root, state_dir, hw, wifi_available: wifi.available() };
         ctx.hw.set_brightness(ctx.settings.light);
         if ctx.hw.has_warmth() {
             ctx.hw.set_warmth(ctx.settings.warmth);
@@ -158,15 +163,12 @@ impl<'a> App<'a> {
             input,
             usb,
             uf: UsbFlow::new(),
+            wifi,
+            wf: WifiFlow::new(),
             reload: false,
             #[cfg(test)]
             trace: Vec::new(),
         }
-    }
-
-    /// Mark this run as started by the boot gate (`--boot`).
-    pub fn set_boot(&mut self, boot: bool) {
-        self.ctx.boot = boot;
     }
 
     fn open_book(&mut self, path: &std::path::Path) -> Box<dyn View> {
@@ -207,26 +209,32 @@ impl<'a> App<'a> {
             if ev != Event::Tick {
                 log!("event {ev:?}");
             }
-            if ev == Event::Tick && self.usb_tick(&mut view, &mut parent) {
+            if ev == Event::Tick && self.wf.mode == WifiMode::Off && self.usb_tick(&mut view) {
                 pm.reset_idle();
                 continue;
             }
-            if self.uf.mode != Mode::Normal {
+            if self.uf.mode != Mode::Normal || self.wf.mode != WifiMode::Off {
                 // USB prompt / transfer screens: never sleep here (the storage may be
-                // unmounted), and the power button and cover do nothing.
+                // unmounted), and the power button and cover do nothing. The same on the
+                // Wi-Fi screens: the radio and the server stay up for the whole session.
                 pm.reset_idle();
-                if matches!(ev, Event::Power | Event::CoverClosed | Event::CoverOpened) {
+                if matches!(ev, Event::PowerDown | Event::Power | Event::PowerHold | Event::CoverClosed | Event::CoverOpened) {
                     continue;
                 }
             } else {
                 match pm.filter(ev, &mut self.ctx, view.as_mut()) {
                     Intercept::Swallow => continue,
+                    Intercept::PowerOff => {
+                        power::power_off_now(&mut self.ctx, view.as_mut());
+                        return EXIT_POWER_OFF;
+                    }
                     Intercept::Sleep => {
                         let info = view.sleep_info().or_else(|| parent.as_mut().and_then(|p| p.sleep_info()));
-                        match power::sleep(&mut self.ctx, &mut *self.input, view.as_mut(), info) {
+                        let end = power::sleep(&mut self.ctx, &mut *self.input, view.as_mut(), info);
+                        match end {
                             power::SleepEnd::Quit => return 0,
                             power::SleepEnd::PowerOff => return EXIT_POWER_OFF,
-                            power::SleepEnd::Woke => {}
+                            power::SleepEnd::Woke => pm.woke(),
                         }
                         pm.reset_idle();
                         continue;
@@ -254,6 +262,10 @@ impl<'a> App<'a> {
                 }
                 a @ (Action::OpenUsb | Action::UsbTransfer | Action::UsbDismiss | Action::UsbDisconnect | Action::UsbRetry) => {
                     self.usb_action(a, &mut view, &mut parent);
+                    continue;
+                }
+                a @ (Action::OpenWifi | Action::WifiDone | Action::WifiDismiss) => {
+                    self.wifi_action(a, &mut view, &mut parent);
                     continue;
                 }
                 Action::OpenContents(cv) => {

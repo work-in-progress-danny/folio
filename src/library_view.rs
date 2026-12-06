@@ -287,7 +287,7 @@ impl View for LibraryView {
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit => Action::Exit,
-            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened | Event::LongPress { .. } => Action::None,
+            Event::Tick | Event::PowerDown | Event::Power | Event::PowerHold | Event::CoverClosed | Event::CoverOpened | Event::LongPress { .. } => Action::None,
             Event::SwipeLeft | Event::SwipeUp | Event::SwipeRight | Event::SwipeDown if self.menu => {
                 self.set_menu(ctx, false);
                 Action::None
@@ -306,14 +306,13 @@ impl View for LibraryView {
                 }
                 if self.menu {
                     let lay = menu::Layout::new(ctx, Kind::Library);
+                    let buttons = menu::library_buttons(ctx.wifi_available);
                     return match menu::hit_test(&lay, ctx.w(), x, y) {
                         Hit::LightDown => self.adjust(ctx, false, false),
                         Hit::LightUp => self.adjust(ctx, false, true),
                         Hit::WarmDown => self.adjust(ctx, true, false),
                         Hit::WarmUp => self.adjust(ctx, true, true),
-                        Hit::Button(0) => Action::OpenSettings,
-                        Hit::Button(1) => Action::OpenUsb,
-                        Hit::Button(_) => Action::Exit,
+                        Hit::Button(i) => buttons.get(i).map_or(Action::None, |b| b.action()),
                         Hit::Close | Hit::Outside => {
                             self.set_menu(ctx, false);
                             Action::None

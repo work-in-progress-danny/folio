@@ -29,7 +29,7 @@ pub struct Found {
     pub mtime: u64,
 }
 
-/// Recursively list `*.epub` files, skipping dot-files and `*.kepub.epub`.
+/// Recursively list `*.epub` files (Kobo's `*.kepub.epub` included), skipping dot-files.
 pub fn walk(root: &Path) -> Vec<Found> {
     let mut out = Vec::new();
     walk_into(root, &mut out);
@@ -49,7 +49,7 @@ fn walk_into(dir: &Path, out: &mut Vec<Found>) {
             walk_into(&path, out);
         } else {
             let lower = name.to_ascii_lowercase();
-            if lower.ends_with(".epub") && !lower.ends_with(".kepub.epub") {
+            if lower.ends_with(".epub") {
                 let mtime = md
                     .modified()
                     .ok()

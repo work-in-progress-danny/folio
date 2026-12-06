@@ -29,17 +29,21 @@ Screenshots are rendered on a computer with `--png` at the device's
 - **Text settings.** Font family, size, line spacing. Nine font families ship
   with it, plus one built into the binary.
 - **Frontlight.** Brightness, and warmth on hardware that has it.
-- **Sleep.** Power button, sleep cover, or an idle timeout suspend the
-  device. After three hours asleep it powers off.
+- **Sleep.** A short press of the power button, the sleep cover, or an idle
+  timeout suspend the device. Holding the power button for two seconds powers
+  it off; after three hours asleep it powers off by itself.
 - **USB transfer.** Exports the user partition to a computer as a USB drive
-  without leaving Folio.
+  without leaving Folio. It starts by itself when a computer connects.
+- **Wi-Fi transfer.** Serves a small web page over your Wi-Fi so a phone or
+  computer can upload, download and delete books. Wi-Fi is on only for the
+  session.
 - **Hot reload.** A new build copied over USB starts by itself when you eject.
 - **Boot into Folio (optional).** A patch to the Kobo start-up script that
   starts Folio instead of Nickel, with several ways back.
 
 ## What it does not do
 
-- Only `.epub`. `.kepub.epub` files are skipped on purpose. No PDF, no DRM.
+- Only `.epub`, including Kobo's `.kepub.epub` (as calibre sends them). No PDF, no DRM.
 - No images, SVG, MathML, hyperlinks or footnote pop-ups. Tables become text
   with ` | ` between cells.
 - Text is left-aligned and ragged-right: no justification, no hyphenation.
@@ -49,7 +53,7 @@ Screenshots are rendered on a computer with `--png` at the device's
 - Books must be UTF-8. Other encodings show replacement characters.
 - Heading detection for books that mark titles as plain paragraphs uses
   English keywords ("Chapter", "Part", …).
-- No Wi-Fi. Folio turns the radio off and never uses the network.
+- No network except during Wi-Fi transfer. Folio turns the radio off otherwise.
 - No dictionary, search, highlights or notes. One mark per book, no bookmark list.
 - Only the Kobo Clara BW (`spaBW`, platform `mt8113t-ntx`). Device paths are
   hard-coded.
@@ -97,7 +101,7 @@ below show that newer interface. A book's own cover image is not shown.
 3. Eject the Kobo.
 4. Open the NickelMenu menu on the Kobo and choose **Folio**.
 
-To update later, open **USB transfer** from Folio's library menu, run
+To update later, open **USB** from Folio's library menu, run
 `./deploy.sh`, and eject. Folio restarts into the new build by itself.
 
 To uninstall, delete `.adds/folio/` and `.adds/nm/folio` from the device. If
@@ -137,9 +141,12 @@ with a dot are skipped.
 | Swipe right or down, or tap the left half of the footer | Previous page |
 | Tap the menu icon, top right | Open the menu |
 
-The menu has the frontlight controls and three buttons: **Aa Text**,
-**USB transfer** and **Exit** (labelled **Kobo** when Folio was started at
-boot). Exit returns to Kobo's software.
+The menu has the frontlight controls and up to three buttons: **Aa Text**,
+**USB** and **Wi-Fi** (only when the Wi-Fi scripts are installed). There is no
+button to leave Folio. To get back to Kobo's software, create an empty file
+`.adds/folio/boot-stock` on the Kobo's storage over USB and restart. To power
+the device off, hold the power button for two seconds; Folio also powers off
+by itself after a long sleep.
 
 ### Reader
 
@@ -183,8 +190,11 @@ Literata 7pt, Source Serif 4 and Sourcerer.
 
 ### Sleep and power
 
-- The power button or closing a sleep cover puts the device to sleep. The
-  power button or opening the cover wakes it.
+- A short press of the power button or closing a sleep cover puts the device
+  to sleep. Pressing the power button or opening the cover wakes it.
+- Holding the power button for two seconds powers the device off, as soon as
+  the two seconds are up. It saves the reading position and shows
+  "Powered off". The USB and Wi-Fi screens ignore the button.
 - While charging, Folio shows the sleep screen with the light off but does
   not suspend, because suspending on external power hangs this device's
   kernel.
@@ -193,13 +203,26 @@ Literata 7pt, Source Serif 4 and Sourcerer.
 
 ### USB transfer
 
-Plugging into a computer shows a prompt: **Transfer files** or **Just
-charge**. You can also open it from the library menu. In transfer mode the
-user partition is unmounted on the device and exported as a USB drive. To
-finish, eject on the computer and unplug, or tap **Disconnect**. Folio then
+Transfer starts only from **USB** in the library menu while the Kobo is
+plugged into a computer (with no computer it says so and offers **Try
+anyway**). Plugging a cable in, to a computer or a charger, awake or asleep,
+does nothing by itself. In transfer mode the user partition is unmounted on
+the device and exported as a USB drive. To finish, eject the drive on the
+computer (recommended), unplug the cable, or tap **Disconnect**. Folio then
 checks the file system, remounts it and rescans the library.
 
 Eject before unplugging. Both sides must not write to the partition at once.
+
+### Wi-Fi transfer
+
+**Wi-Fi** in the library menu turns Wi-Fi on, joins the saved network and shows
+an address such as `http://192.168.1.23`. Open it in a browser on the same
+network to list the books and upload, download or delete them. Tap **Done**
+to stop; Folio also stops after 10 minutes without a request. Wi-Fi goes off
+and the library is rescanned. The device does not sleep during a session.
+
+There is no password: anyone on the network can reach the page while it is
+up. The network must already be saved on the Kobo.
 
 ## Development
 
@@ -231,6 +254,9 @@ runs out, Folio quits.
 | `--no-png` | Host mode, discard frames |
 | `--script "<events>"` | Scripted input for host mode |
 | `--fake-usb-fail` | Host mode: make USB transfer fail |
+| `--fake-wifi-fail` | Host mode: make Wi-Fi transfer fail |
+| `--no-wifi` | Host mode: Wi-Fi transfer not installed (no Wi-Fi menu button) |
+| `--serve` | Host mode: serve the Wi-Fi transfer page for `--root` and `--state-dir` on `http://127.0.0.1:8080` until killed |
 | `--boot` | Started at boot: a held finger exits to Kobo |
 | `--reloaded` | Restarted after a hot reload: skip the held-finger check |
 | `--dump-toc <epub>` | Print the table of contents and heading analysis, then exit |
@@ -268,7 +294,7 @@ copy of the real Kobo start-up script in a scratch folder.
 | `src/main.rs` | Arguments, backend selection |
 | `src/app.rs` | Event loop, view switching, boot health marker |
 | `src/ui.rs`, `src/menu.rs` | Shared drawing helpers, the `View` trait, the menu panel |
-| `src/*_view.rs` | Library, reader, contents, settings and USB screens |
+| `src/*_view.rs` | Library, reader, contents, settings, USB and Wi-Fi screens |
 | `src/epub/` | EPUB container, XHTML to blocks, heading detection |
 | `src/doc.rs`, `src/text.rs` | Document model, line breaking and pagination |
 | `src/gfx.rs` | Grayscale canvas, fonts, glyph cache |
@@ -276,6 +302,8 @@ copy of the real Kobo start-up script in a scratch folder.
 | `src/library.rs`, `src/settings.rs`, `src/state.rs`, `src/marks.rs` | Book scan and the `.tsv` files |
 | `src/power.rs` | Sleep, wake, power-off |
 | `src/usb.rs`, `src/usb_flow.rs` | USB transfer |
+| `src/wifi.rs`, `src/wifi_flow.rs`, `src/wifi_view.rs` | Wi-Fi transfer: radio, flow and screen |
+| `src/wifi_server.rs` | The web server and its page |
 | `src/display/`, `src/input/`, `src/hw/` | Device and host backends |
 | `device/` | Scripts and fonts copied to the Kobo |
 | `tests/` | Integration tests and fixtures |

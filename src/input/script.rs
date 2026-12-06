@@ -1,9 +1,13 @@
 //! Host backend: events from a `--script` string such as
-//! `tap:800,700;hold:500,600;swipeleft;swiperight;swipeup;swipedown;power;tick;coverclose;coveropen;next:5` (`next:N` = N next-page taps,
-//! `hold:X,Y` = a long press).
+//! `tap:800,700;hold:500,600;swipeleft;swiperight;swipeup;swipedown;power;powerhold;tick;coverclose;coveropen;next:5` (`next:N` = N next-page taps,
+//! `hold:X,Y` = a long press). `power` is a short press (PowerDown then Power) and `powerhold` a
+//! two-second hold (PowerDown then PowerHold).
 //! Fake sleep length: the script and `FakeHw` share nothing, so set env `FOLIO_FAKE_SLEEP_SECS`
 //! (seconds added to the fake clock on every suspend) instead of a script token.
-//! `usbplug`, `usbunplug` and `usbeject` change the fake USB state (see `crate::usb`) and then
+//! `wakeearly` makes the next `Input::wake_pending` call return true once (a power press during
+//! suspend entry); put it right after the `power` that sleeps. The release of that press (a
+//! `Power` event) is queued right behind it, as on the device.
+//! `usbplug` (a computer), `usbcharger` (power only), `usbunplug` and `usbeject` change the fake USB state (see `crate::usb`) and then
 //! yield a `Tick`, so the app polls it.
 
 use super::{Event, Input};
@@ -14,7 +18,11 @@ use std::collections::VecDeque;
 enum Item {
     Ev(Event),
     Plug(bool),
+    /// A plain charger: power, no computer.
+    Charger,
     Eject,
+    /// Arms `wake_pending`; consumed from the queue by `wake_pending` itself.
+    WakeEarly,
 }
 
 pub struct ScriptInput {
@@ -36,14 +44,26 @@ impl ScriptInput {
                 "swiperight" => Item::Ev(Event::SwipeRight),
                 "swipeup" => Item::Ev(Event::SwipeUp),
                 "swipedown" => Item::Ev(Event::SwipeDown),
-                "power" => Item::Ev(Event::Power),
+                "power" => {
+                    events.push_back(Item::Ev(Event::PowerDown));
+                    Item::Ev(Event::Power)
+                }
+                "powerhold" => {
+                    events.push_back(Item::Ev(Event::PowerDown));
+                    Item::Ev(Event::PowerHold)
+                }
                 "coverclose" => Item::Ev(Event::CoverClosed),
                 "coveropen" => Item::Ev(Event::CoverOpened),
                 "tick" => Item::Ev(Event::Tick),
                 "quit" => Item::Ev(Event::Quit),
                 "usbplug" => Item::Plug(true),
                 "usbunplug" => Item::Plug(false),
+                "usbcharger" => Item::Charger,
                 "usbeject" => Item::Eject,
+                "wakeearly" => {
+                    events.push_back(Item::WakeEarly);
+                    Item::Ev(Event::Power)
+                }
                 t => {
                     let (long, xy) = match (t.strip_prefix("tap:"), t.strip_prefix("hold:")) {
                         (Some(xy), _) => (false, xy),
@@ -71,9 +91,18 @@ impl Input for ScriptInput {
                 if let Some(u) = &self.usb {
                     let mut u = u.borrow_mut();
                     u.plugged = on;
+                    u.charger = false;
                     if !on {
                         u.ejected = false;
                     }
+                }
+                Event::Tick
+            }
+            Some(Item::Charger) => {
+                if let Some(u) = &self.usb {
+                    let mut u = u.borrow_mut();
+                    u.plugged = false;
+                    u.charger = true;
                 }
                 Event::Tick
             }
@@ -83,6 +112,16 @@ impl Input for ScriptInput {
                 }
                 Event::Tick
             }
+            // Not armed by a `wake_pending` call: nothing to do, move on.
+            Some(Item::WakeEarly) => self.next_event(),
         }
+    }
+
+    fn wake_pending(&mut self) -> bool {
+        if matches!(self.events.front(), Some(Item::WakeEarly)) {
+            self.events.pop_front();
+            return true;
+        }
+        false
     }
 }

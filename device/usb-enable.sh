@@ -208,12 +208,16 @@ mkdir -p "$G/functions/mass_storage.0/lun.0" || die "mkdir mass_storage function
 echo "$PART" > "$G/functions/mass_storage.0/lun.0/file" || die "cannot set lun.0/file to $PART"
 ln -s "$G/functions/mass_storage.0" "$G/configs/c.1" || die "link function into config"
 log "gadget configured, binding $UDC"
-if ! echo "$UDC" > "$G/UDC" 2>/dev/null; then
-    log "bind failed, freeing the UDC and retrying"
+# The controller can still be busy for a moment right after the cable goes in (seen on the
+# Clara BW: "Device or resource busy" 0 s after plug-in, fine on the next plug-in), so retry.
+TRY=1
+until echo "$UDC" > "$G/UDC" 2>/dev/null; do
+    [ "$TRY" -ge 6 ] && die "cannot bind $UDC after $TRY tries"
+    log "bind failed (try $TRY), freeing the UDC and retrying"
     free_udc
     sleep 1
-    echo "$UDC" > "$G/UDC" || die "cannot bind $UDC"
-fi
+    TRY=$((TRY + 1))
+done
 gadget_bound || die "UDC did not bind"
 log "exported $PART as USB mass storage"
 exit 0

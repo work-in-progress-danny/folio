@@ -25,7 +25,10 @@ pub trait Usb {
 /// Shared state of the fake: written by the script input, read by `FakeUsb`.
 #[derive(Default)]
 pub struct FakeState {
+    /// A computer is attached (and so power is present).
     pub plugged: bool,
+    /// A plain charger: power present, no computer.
+    pub charger: bool,
     pub ejected: bool,
     pub fail: bool,
     /// "enable" / "disable" in call order (tests).
@@ -44,7 +47,8 @@ impl Usb for FakeUsb {
     }
 
     fn power_present(&mut self) -> bool {
-        self.shared.borrow().plugged
+        let s = self.shared.borrow();
+        s.plugged || s.charger
     }
 
     fn ejected(&mut self) -> bool {
@@ -76,12 +80,40 @@ pub fn last_lines(text: &str, n: usize) -> String {
     lines[lines.len().saturating_sub(n)..].join("\n")
 }
 
+#[cfg(any(test, target_os = "linux"))]
+/// Is a computer attached? Pure so it can be tested on the host.
+///
+/// Measured on a Clara BW (no `power_supply/usb` there):
+/// - Mac:     `charger_type=SDP extcon=USB=1,USB_HOST=0` (once the first reading was
+///   `charger_type=NONE` while extcon already said `USB=1`: charger_type lags)
+/// - charger: `charger_type=DCP extcon=USB=0,USB_HOST=0`
+/// - nothing: `charger_type=NONE extcon=USB=0,USB_HOST=0`
+///
+/// So a "usb" supply decides when it exists; else extcon `USB=1` or a charger_type of
+/// SDP/CDP means a host; with neither readable, any external power counts.
+pub fn is_host(
+    usb_supply_online: Option<&str>,
+    extcon_state: Option<&str>,
+    charger_type: Option<&str>,
+    power_present: bool,
+) -> bool {
+    if let Some(v) = usb_supply_online {
+        return v.trim() == "1";
+    }
+    if extcon_state.is_some() || charger_type.is_some() {
+        let extcon_usb = extcon_state.is_some_and(|s| s.lines().any(|l| l.trim() == "USB=1"));
+        let data_port = matches!(charger_type.map(str::trim), Some("SDP" | "CDP"));
+        return extcon_usb || data_port;
+    }
+    power_present
+}
+
 #[cfg(target_os = "linux")]
-pub use device::DeviceUsb;
+pub use device::{run_script, DeviceUsb};
 
 #[cfg(target_os = "linux")]
 mod device {
-    use super::{last_lines, Usb};
+    use super::{is_host, last_lines, Usb};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
@@ -94,33 +126,41 @@ mod device {
 
     pub struct DeviceUsb {
         dir: PathBuf,
+        /// Last logged inputs of `host_connected`, to log only changes.
+        seen: String,
     }
 
     impl DeviceUsb {
         /// `dir` holds `usb-enable.sh` and `usb-disable.sh`.
         pub fn new(dir: PathBuf) -> DeviceUsb {
-            DeviceUsb { dir }
+            DeviceUsb { dir, seen: String::new() }
         }
 
         fn run(&self, script: &str) -> Result<(), String> {
-            let path = self.dir.join(script);
-            log!("running {}", path.display());
-            let out = Command::new("sh")
-                .arg(&path)
-                .current_dir("/")
-                .stdin(Stdio::null())
-                .output()
-                .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
-            let err = String::from_utf8_lossy(&out.stderr).into_owned();
-            for l in err.lines() {
-                log!("{script}: {l}");
-            }
-            if out.status.success() {
-                Ok(())
-            } else {
-                let tail = last_lines(&err, 8);
-                Err(format!("{script} exited with {}\n{tail}", out.status))
-            }
+            run_script(&self.dir, script).map(|_| ())
+        }
+    }
+
+    /// Run `sh <dir>/<script>` from `/` with stdin closed, logging its stderr. Ok carries
+    /// stdout; Err carries the exit status and the last lines of stderr.
+    pub fn run_script(dir: &std::path::Path, script: &str) -> Result<String, String> {
+        let path = dir.join(script);
+        log!("running {}", path.display());
+        let out = Command::new("sh")
+            .arg(&path)
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("cannot run {}: {e}", path.display()))?;
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        for l in err.lines() {
+            log!("{script}: {l}");
+        }
+        if out.status.success() {
+            Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        } else {
+            let tail = last_lines(&err, 8);
+            Err(format!("{script} exited with {}\n{tail}", out.status))
         }
     }
 
@@ -130,12 +170,21 @@ mod device {
 
     impl Usb for DeviceUsb {
         fn host_connected(&mut self) -> bool {
-            // GUESS: a "usb" supply (if the kernel has one) reports a data host / SDP-CDP port;
-            // otherwise fall back to "any external power".
-            match read("/sys/class/power_supply/usb/online") {
-                Some(v) => v == "1",
-                None => self.power_present(),
+            let supply = read("/sys/class/power_supply/usb/online");
+            let extcon = read("/sys/class/extcon/extcon0/state");
+            let charger_type = read("/sys/class/power_supply/bd71827_bat/charger_type");
+            let power = self.power_present();
+            let host = is_host(supply.as_deref(), extcon.as_deref(), charger_type.as_deref(), power);
+            let now = format!(
+                "power={power} charger_type={} extcon={} host={host}",
+                charger_type.as_deref().unwrap_or("?"),
+                extcon.as_deref().unwrap_or("?").replace('\n', ",")
+            );
+            if now != self.seen {
+                log!("usb: {now}");
+                self.seen = now;
             }
+            host
         }
 
         fn power_present(&mut self) -> bool {
@@ -160,5 +209,52 @@ mod device {
         fn disable(&mut self) -> Result<(), String> {
             self.run("usb-disable.sh")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_host;
+
+    const MAC: &str = "USB=1\nUSB_HOST=0";
+    const NONE: &str = "USB=0\nUSB_HOST=0";
+
+    #[test]
+    fn mac_is_a_host() {
+        assert!(is_host(None, Some(MAC), Some("SDP"), true));
+    }
+
+    #[test]
+    fn lagging_charger_type_still_a_host_by_extcon() {
+        assert!(is_host(None, Some(MAC), Some("NONE"), true));
+    }
+
+    #[test]
+    fn wall_charger_is_not_a_host() {
+        assert!(!is_host(None, Some(NONE), Some("DCP"), true));
+    }
+
+    #[test]
+    fn unplugged_is_not_a_host() {
+        assert!(!is_host(None, Some(NONE), Some("NONE"), false));
+    }
+
+    #[test]
+    fn charger_type_alone_decides_when_extcon_is_unreadable() {
+        assert!(is_host(None, None, Some("SDP"), true));
+        assert!(is_host(None, None, Some("CDP"), true));
+        assert!(!is_host(None, None, Some("DCP"), true));
+    }
+
+    #[test]
+    fn usb_supply_wins() {
+        assert!(is_host(Some("1"), Some(NONE), Some("DCP"), false));
+        assert!(!is_host(Some("0"), Some(MAC), Some("SDP"), true));
+    }
+
+    #[test]
+    fn fallback_is_power_present() {
+        assert!(is_host(None, None, None, true));
+        assert!(!is_host(None, None, None, false));
     }
 }

@@ -64,8 +64,8 @@ pub struct Ctx<'a> {
     pub root: PathBuf,
     pub state_dir: PathBuf,
     pub hw: &'a mut dyn Hw,
-    /// Started at boot by the boot gate (`--boot`): "Exit" really means "back to Kobo".
-    pub boot: bool,
+    /// Wi-Fi transfer is installed: the library menu shows its button.
+    pub wifi_available: bool,
 }
 
 /// What the status line shows: "HH:MM \u{b7} NN%", with a charging marker before the percentage.
@@ -81,15 +81,6 @@ const BOLT: &str = "\u{3df}";
 const BOLT_GAP: i32 = 6;
 
 impl Ctx<'_> {
-    /// Label of the button that quits Folio (and so starts Kobo's own software).
-    pub fn exit_label(&self) -> &'static str {
-        if self.boot {
-            "Kobo"
-        } else {
-            "Exit"
-        }
-    }
-
     pub fn w(&self) -> i32 {
         self.canvas.w as i32
     }
@@ -353,6 +344,10 @@ pub enum Action {
     UsbDismiss,
     UsbDisconnect,
     UsbRetry,
+    /// Wi-Fi transfer (handled centrally in `App`): open it, finish it, leave a failure screen.
+    OpenWifi,
+    WifiDone,
+    WifiDismiss,
 }
 
 /// What the sleep screen shows about the open book.

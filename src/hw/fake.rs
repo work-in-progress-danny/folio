@@ -1,6 +1,6 @@
 //! Host implementation: values live in memory and every call is logged.
 
-use super::{Battery, Hw};
+use super::{Battery, Hw, Suspend};
 use std::collections::VecDeque;
 
 pub struct FakeHw {
@@ -78,11 +78,15 @@ impl Hw for FakeHw {
         self.note(format!("warmth {percent}"));
     }
 
-    fn suspend(&mut self) -> Result<(), String> {
+    fn suspend(&mut self, abort: &mut dyn FnMut() -> bool) -> Result<Suspend, String> {
+        if abort() {
+            self.note("suspend aborted".to_string());
+            return Ok(Suspend::Aborted);
+        }
         self.suspends += 1;
         self.now += self.suspend_advance_secs;
         self.note("suspend".to_string());
-        self.suspend_results.pop_front().unwrap_or(Ok(()))
+        self.suspend_results.pop_front().unwrap_or(Ok(())).map(|()| Suspend::Slept)
     }
 
     fn local_time(&mut self) -> Option<(u32, u32)> {

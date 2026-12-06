@@ -27,6 +27,10 @@ mod ui;
 mod usb;
 mod usb_flow;
 mod usb_view;
+mod wifi;
+mod wifi_flow;
+mod wifi_server;
+mod wifi_view;
 
 use display::Display;
 use hw::Hw;
@@ -44,6 +48,9 @@ struct Args {
     script: Option<String>,
     dump_toc: Option<PathBuf>,
     fake_usb_fail: bool,
+    fake_wifi_fail: bool,
+    no_wifi: bool,
+    serve: bool,
     boot: bool,
     reloaded: bool,
 }
@@ -60,6 +67,9 @@ fn parse_args() -> Result<Args, String> {
         script: None,
         dump_toc: None,
         fake_usb_fail: false,
+        fake_wifi_fail: false,
+        no_wifi: false,
+        serve: false,
         boot: false,
         reloaded: false,
     };
@@ -75,6 +85,9 @@ fn parse_args() -> Result<Args, String> {
             "--png" => a.png = Some(val("--png")?.into()),
             "--no-png" => a.no_png = true,
             "--fake-usb-fail" => a.fake_usb_fail = true,
+            "--fake-wifi-fail" => a.fake_wifi_fail = true,
+            "--no-wifi" => a.no_wifi = true,
+            "--serve" => a.serve = true,
             "--boot" => a.boot = true,
             // Restarted by the launcher after a new build arrived over USB: nobody is booting, so
             // skip the finger-hold check.
@@ -112,6 +125,16 @@ fn device_usb(exe_dir: &std::path::Path) -> Box<dyn usb::Usb> {
 
 #[cfg(not(target_os = "linux"))]
 fn device_usb(_exe_dir: &std::path::Path) -> Box<dyn usb::Usb> {
+    unreachable!("device_backends already failed on this OS")
+}
+
+#[cfg(target_os = "linux")]
+fn device_wifi(exe_dir: &std::path::Path) -> Box<dyn wifi::Wifi> {
+    Box::new(wifi::DeviceWifi::new(exe_dir.to_path_buf()))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn device_wifi(_exe_dir: &std::path::Path) -> Box<dyn wifi::Wifi> {
     unreachable!("device_backends already failed on this OS")
 }
 
@@ -160,6 +183,17 @@ fn finger_held() -> bool {
     false
 }
 
+/// `--serve`: run the web server for `--root` / `--state-dir` until killed.
+fn serve_only(args: &Args) -> ! {
+    let state_dir = args.state_dir.clone().unwrap_or_else(|| ".".into());
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 8080));
+    let server = wifi_server::Server::start(args.root.clone(), state_dir, &[addr]).unwrap_or_else(|e| fail(format!("serve: {e}")));
+    println!("http://{}", server.addr);
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
 fn main() {
     log::ms();
     let args = parse_args().unwrap_or_else(|e| fail(e));
@@ -167,6 +201,10 @@ fn main() {
         // Debug aid: print the table of contents and heading classification, then exit.
         epub::dump(path).unwrap_or_else(|e| fail(e));
         return;
+    }
+    if args.serve {
+        // Dev aid: the Wi-Fi transfer web server alone, on loopback.
+        serve_only(&args);
     }
     log!("folio {} starting", env!("CARGO_PKG_VERSION"));
 
@@ -226,9 +264,15 @@ fn main() {
     } else {
         device_usb(&exe_dir)
     };
+    let wifi: Box<dyn wifi::Wifi> = if args.png.is_some() || args.no_png {
+        let mut w = wifi::FakeWifi::new(args.fake_wifi_fail);
+        w.available = !args.no_wifi;
+        Box::new(w)
+    } else {
+        device_wifi(&exe_dir)
+    };
     let mut hw: Box<dyn Hw> = if args.png.is_some() || args.no_png { Box::new(hw::fake::FakeHw::from_env()) } else { device_hw() };
-    let mut app = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb, hw.as_mut());
-    app.set_boot(args.boot);
+    let mut app = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb, wifi, hw.as_mut());
     let code = app.run(book);
     log!("exiting with {code}");
     std::process::exit(code);

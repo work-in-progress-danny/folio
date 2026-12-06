@@ -1,14 +1,16 @@
 //! The USB transfer state machine, handled centrally in `App` (not per view).
 //!
-//! Normal -> Prompt -> (Transfer | back to Normal) ; Transfer -> Normal (or Fail on a
-//! failed disable); a failed enable shows Fail and returns to Normal on Back.
+//! Normal -> Transfer only from the USB menu button, and straight away when a computer is
+//! attached (a cable plugged in never starts anything by itself); Transfer -> Normal (or Fail
+//! on a failed disable); a failed enable shows Fail and returns to Normal on Back. The button
+//! without a computer shows the no-cable Prompt: Try anyway -> Transfer, Back -> Normal.
 
 use crate::app::App;
 use crate::library_view::LibraryView;
 use crate::settings::Settings;
 use crate::state::State;
 use crate::ui::*;
-use crate::usb_view::{FailView, PromptView, StatusView, TransferView};
+use crate::usb_view::{FailKind, FailView, PromptView, StatusView, TransferView};
 
 /// Consecutive Ticks without power before transfer mode is left (debounce).
 const UNPLUG_TICKS: u32 = 2;
@@ -16,7 +18,8 @@ const UNPLUG_TICKS: u32 = 2;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Normal,
-    Prompt { cable: bool },
+    /// The no-cable prompt opened from the Library menu.
+    Prompt,
     Transfer,
     /// A failed enable (`disable == false`) or disable.
     Fail { disable: bool },
@@ -24,30 +27,27 @@ pub enum Mode {
 
 pub struct UsbFlow {
     pub mode: Mode,
-    /// The view the prompt was opened over, resumed on "Just charge" / "Back".
+    /// The view the prompt was opened over, resumed on "Back".
     ret: Option<Box<dyn View>>,
-    last_present: bool,
-    /// "Just charge" (or a finished session): no new prompt until the cable goes away.
-    suppressed: bool,
     absent_ticks: u32,
 }
 
 impl UsbFlow {
     pub fn new() -> UsbFlow {
-        UsbFlow { mode: Mode::Normal, ret: None, last_present: false, suppressed: false, absent_ticks: 0 }
+        UsbFlow { mode: Mode::Normal, ret: None, absent_ticks: 0 }
     }
 }
 
 type Slot = Option<Box<dyn View>>;
 
 impl App<'_> {
-    fn note(&mut self, _what: &'static str) {
+    pub(crate) fn note(&mut self, _what: &'static str) {
         #[cfg(test)]
         self.trace.push(_what);
     }
 
     /// Handle a Tick centrally. Returns true if it was consumed (the view changed).
-    pub(crate) fn usb_tick(&mut self, view: &mut Box<dyn View>, parent: &mut Slot) -> bool {
+    pub(crate) fn usb_tick(&mut self, view: &mut Box<dyn View>) -> bool {
         match self.uf.mode {
             Mode::Transfer => {
                 if self.usb.power_present() {
@@ -67,32 +67,7 @@ impl App<'_> {
                 }
                 true
             }
-            Mode::Normal => {
-                let present = self.usb.host_connected();
-                let edge = present && !self.uf.last_present;
-                self.uf.last_present = present;
-                if !present {
-                    self.uf.suppressed = false;
-                }
-                if edge && !self.uf.suppressed {
-                    log!("usb: host connected, prompting");
-                    self.show_prompt(view, true);
-                    return true;
-                }
-                false
-            }
-            Mode::Prompt { cable: true } => {
-                if !self.usb.host_connected() {
-                    log!("usb: unplugged while prompting");
-                    self.uf.last_present = false;
-                    self.uf.suppressed = false;
-                    self.dismiss(view, parent);
-                    return true;
-                }
-                false
-            }
-            Mode::Prompt { cable: false } => false,
-            Mode::Fail { .. } => false,
+            Mode::Normal | Mode::Prompt | Mode::Fail { .. } => false,
         }
     }
 
@@ -100,29 +75,29 @@ impl App<'_> {
     pub(crate) fn usb_action(&mut self, act: Action, view: &mut Box<dyn View>, parent: &mut Slot) {
         match act {
             Action::OpenUsb => {
-                let cable = self.usb.power_present();
-                self.show_prompt(view, cable);
+                // A computer is attached: share the storage. Otherwise the prompt says to plug in
+                // (power without a data host, a plain charger, counts as no computer).
+                if self.usb.host_connected() {
+                    log!("usb: opened with a host connected, starting transfer");
+                    self.start_transfer(view, parent);
+                } else {
+                    self.show_prompt(view);
+                }
             }
             Action::UsbTransfer => self.start_transfer(view, parent),
-            Action::UsbDismiss => {
-                // "Just charge": no new prompt until unplug and re-plug.
-                if self.uf.mode == (Mode::Prompt { cable: true }) || matches!(self.uf.mode, Mode::Fail { .. }) {
-                    self.uf.suppressed = true;
-                }
-                self.dismiss(view, parent);
-            }
+            Action::UsbDismiss => self.dismiss(view, parent),
             Action::UsbDisconnect | Action::UsbRetry => self.leave_transfer(view),
             _ => {}
         }
     }
 
-    fn show_prompt(&mut self, view: &mut Box<dyn View>, cable: bool) {
-        let old = std::mem::replace(view, Box::new(PromptView { cable }));
+    fn show_prompt(&mut self, view: &mut Box<dyn View>) {
+        let old = std::mem::replace(view, Box::new(PromptView));
         if self.uf.mode == Mode::Normal {
             self.uf.ret = Some(old);
         }
-        self.uf.mode = Mode::Prompt { cable };
-        self.note(if cable { "prompt" } else { "prompt-nocable" });
+        self.uf.mode = Mode::Prompt;
+        self.note("prompt-nocable");
         view.enter(&mut self.ctx);
     }
 
@@ -162,7 +137,7 @@ impl App<'_> {
             }
             Err(msg) => {
                 log!("usb: enable failed: {msg}");
-                *view = Box::new(FailView { title: "Could not start USB transfer", msg, retry: false });
+                *view = Box::new(FailView { title: "Could not start USB transfer", msg, kind: FailKind::UsbBack });
                 self.uf.mode = Mode::Fail { disable: false };
                 self.note("enable-failed");
             }
@@ -179,8 +154,6 @@ impl App<'_> {
             Ok(()) => {
                 log!("usb: transfer mode off");
                 self.uf.mode = Mode::Normal;
-                // The cable is probably still in: do not prompt again until it is replugged.
-                self.uf.suppressed = true;
                 if crate::app::new_build_present(&self.ctx.state_dir) {
                     log!("usb: new build on the partition, restarting into it");
                     *view = Box::new(StatusView { title: "Updating Folio\u{2026}", sub: "Restarting with the new version" });
@@ -192,7 +165,7 @@ impl App<'_> {
             }
             Err(msg) => {
                 log!("usb: disable failed: {msg}");
-                *view = Box::new(FailView { title: "Could not finish USB transfer", msg, retry: true });
+                *view = Box::new(FailView { title: "Could not finish USB transfer", msg, kind: FailKind::UsbRetry });
                 self.uf.mode = Mode::Fail { disable: true };
                 self.note("disable-failed");
                 view.enter(&mut self.ctx);
@@ -201,7 +174,7 @@ impl App<'_> {
     }
 
     /// Re-open state and settings from disk, re-scan, show the Library.
-    fn reopen(&mut self, view: &mut Box<dyn View>) {
+    pub(crate) fn reopen(&mut self, view: &mut Box<dyn View>) {
         let dir = self.ctx.state_dir.clone();
         self.ctx.state = State::load(&dir);
         self.ctx.covers = crate::covers::Covers::load(&dir);
@@ -221,16 +194,26 @@ mod tests {
     use crate::input::script::ScriptInput;
     use crate::usb::{FakeShared, FakeUsb};
 
-    // Button centres (1072x1448): prompt "Transfer files" / "Just charge", Disconnect,
-    // failure "Back", and the Library menu: the header menu button then "USB transfer".
+    // Button centres (1072x1448): "Try anyway" / "Back" of the no-cable prompt, Disconnect, and
+    // the failure "Back". The Library menu's USB button comes from the menu layout.
     const TRANSFER: &str = "tap:536,700";
     const CHARGE: &str = "tap:536,900";
     const DISCONNECT: &str = "tap:536,850";
     const BACK: &str = "tap:536,1150";
-    const USB_BTN: &str = "tap:942,65;tap:535,420";
+
+    fn usb_btn() -> String {
+        crate::menu::tap_button(true, crate::menu::LibButton::Usb)
+    }
 
     fn run(script: &str, fail: bool) -> (i32, Vec<&'static str>, Vec<&'static str>) {
-        let dir = std::env::temp_dir().join(format!("folio-usb-test-{}-{}", std::process::id(), script.len()));
+        let mut hw = crate::hw::fake::FakeHw::new();
+        run_hw(script, fail, &mut hw)
+    }
+
+    fn run_hw(script: &str, fail: bool, hw: &mut crate::hw::fake::FakeHw) -> (i32, Vec<&'static str>, Vec<&'static str>) {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("folio-usb-test-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("root")).unwrap();
         std::fs::create_dir_all(dir.join("state")).unwrap();
@@ -239,7 +222,6 @@ mod tests {
         let mut display = NullDisplay::new((1072, 1448));
         let mut input = ScriptInput::parse(script, Some(shared.clone())).unwrap();
         let fonts = gfx::Fonts::new(gfx::discover(&dir.join("nofonts")), gfx::BUILTIN_NAME).unwrap();
-        let mut hw = crate::hw::fake::FakeHw::new();
         let mut app = App::new(
             &mut display,
             &mut input,
@@ -247,7 +229,8 @@ mod tests {
             dir.join("root"),
             dir.join("state"),
             Box::new(FakeUsb { shared: shared.clone() }),
-            &mut hw,
+            Box::new(crate::wifi::FakeWifi::new(false)),
+            hw,
         );
         let code = app.run(None);
         let trace = std::mem::take(&mut app.trace);
@@ -257,58 +240,109 @@ mod tests {
     }
 
     #[test]
-    fn plug_prompt_transfer_eject_library() {
-        let (code, trace, calls) = run(&format!("usbplug;{TRANSFER};usbeject;quit"), false);
+    fn usb_button_with_a_host_connected_starts_the_transfer() {
+        let (code, trace, calls) = run(&format!("usbplug;{};usbeject;quit", usb_btn()), false);
         assert_eq!(code, 0);
-        assert_eq!(trace, ["prompt", "preparing", "transfer", "finishing", "library"]);
+        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
     }
 
     #[test]
-    fn just_charge_suppresses_until_replug() {
-        let (code, trace, calls) = run(&format!("usbplug;{CHARGE};tick;tick;usbunplug;usbplug;{CHARGE};quit"), false);
+    fn plugging_a_computer_in_does_nothing_by_itself() {
+        let (code, trace, calls) = run("usbplug;tick;tick;tick;usbunplug;tick;usbplug;tick;quit", false);
         assert_eq!(code, 0);
-        assert_eq!(trace, ["prompt", "resume", "prompt", "resume"]);
+        assert!(trace.is_empty(), "{trace:?}");
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn leaving_with_the_cable_in_does_not_reconnect() {
+        let (_, trace, calls) = run(&format!("usbplug;{};usbeject;tick;tick;tick;quit", usb_btn()), false);
+        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+    }
+
+    #[test]
+    fn usb_button_with_only_a_charger_shows_the_no_cable_prompt() {
+        let (_, trace, calls) = run(&format!("usbcharger;{};{CHARGE};quit", usb_btn()), false);
+        assert_eq!(trace, ["prompt-nocable", "resume"]);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn usb_button_without_a_cable_shows_the_no_cable_prompt() {
+        let (_, trace, calls) = run(&format!("{};{CHARGE};quit", usb_btn()), false);
+        assert_eq!(trace, ["prompt-nocable", "resume"]);
+        assert!(calls.is_empty());
+    }
+
+    #[test]
+    fn cable_plugged_in_while_the_prompt_is_up_does_not_connect_after_back() {
+        let (_, trace, calls) = run(&format!("{};usbplug;tick;{CHARGE};tick;quit", usb_btn()), false);
+        assert_eq!(trace, ["prompt-nocable", "resume"]);
         assert!(calls.is_empty());
     }
 
     #[test]
     fn enable_failure_shows_failure_then_library() {
-        let (code, trace, calls) = run(&format!("usbplug;{TRANSFER};{BACK};tick;quit"), true);
+        let (code, trace, calls) = run(&format!("usbplug;{};{BACK};tick;quit", usb_btn()), true);
         assert_eq!(code, 0);
-        assert_eq!(trace, ["prompt", "preparing", "enable-failed", "library"]);
+        assert_eq!(trace, ["preparing", "enable-failed", "library"]);
+        assert_eq!(calls, ["enable"]);
+        // The cable is still in, and even re-plugged nothing retries by itself.
+        let (_, trace, calls) = run(&format!("usbplug;{};{BACK};tick;usbunplug;usbplug;tick;tick;quit", usb_btn()), true);
+        assert_eq!(trace, ["preparing", "enable-failed", "library"]);
         assert_eq!(calls, ["enable"]);
     }
 
     #[test]
     fn unplug_during_transfer_leaves_after_debounce() {
         // One missed Tick is a blip: still in transfer mode.
-        let (_, trace, calls) = run(&format!("usbplug;{TRANSFER};usbunplug;usbplug;{DISCONNECT};quit"), false);
-        assert_eq!(trace, ["prompt", "preparing", "transfer", "finishing", "library"]);
+        let (_, trace, calls) = run(&format!("usbplug;{};usbunplug;usbplug;{DISCONNECT};quit", usb_btn()), false);
+        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
         // Two in a row: leave without any tap.
-        let (code, trace, calls) = run(&format!("usbplug;{TRANSFER};usbunplug;tick;power;quit"), false);
-        assert_eq!(trace, ["prompt", "preparing", "transfer", "finishing", "library"]);
+        let (code, trace, calls) = run(&format!("usbplug;{};usbunplug;tick;power;quit", usb_btn()), false);
+        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
         assert_eq!(code, 0);
     }
 
     #[test]
     fn transfer_mode_ignores_other_input() {
-        let (code, trace, calls) = run(&format!("usbplug;{TRANSFER};power;swipeleft;tap:5,5;tick;{DISCONNECT};quit"), false);
+        let (code, trace, calls) = run(&format!("usbplug;{};power;swipeleft;tap:5,5;tick;{DISCONNECT};quit", usb_btn()), false);
         assert_eq!(code, 0);
-        assert_eq!(trace, ["prompt", "preparing", "transfer", "finishing", "library"]);
+        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
     }
 
     #[test]
-    fn manual_prompt_without_cable() {
-        let (_, trace, calls) = run(&format!("{USB_BTN};{CHARGE};quit"), false);
-        assert_eq!(trace, ["prompt-nocable", "resume"]);
-        assert!(calls.is_empty());
-        // "Try anyway" goes ahead.
-        let (_, trace, calls) = run(&format!("{USB_BTN};{TRANSFER};{DISCONNECT};quit"), false);
+    fn transfer_mode_ignores_a_power_hold() {
+        let (code, trace, calls) = run(&format!("usbplug;{};powerhold;power;tick;{DISCONNECT};quit", usb_btn()), false);
+        assert_eq!(code, 0);
+        assert_eq!(trace, ["preparing", "transfer", "finishing", "library"]);
+        assert_eq!(calls, ["enable", "disable"]);
+    }
+
+    #[test]
+    fn manual_prompt_without_cable_can_try_anyway() {
+        let (_, trace, calls) = run(&format!("{};{TRANSFER};{DISCONNECT};quit", usb_btn()), false);
         assert_eq!(trace, ["prompt-nocable", "preparing", "transfer", "finishing", "library"]);
         assert_eq!(calls, ["enable", "disable"]);
+    }
+
+    #[test]
+    fn plugging_in_while_asleep_does_not_wake() {
+        for plug in ["usbplug", "usbcharger"] {
+            for charging in [true, false] {
+                let mut hw = crate::hw::fake::FakeHw::new();
+                hw.battery.charging = charging;
+                let (code, trace, calls) = run_hw(&format!("power;{plug};tick;tick;tick;tick;quit"), false, &mut hw);
+                assert_eq!(code, 0);
+                assert!(trace.is_empty(), "{trace:?}");
+                assert!(calls.is_empty());
+                assert_eq!(hw.brightness, 0, "still asleep");
+            }
+        }
     }
 }

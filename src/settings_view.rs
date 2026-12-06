@@ -183,7 +183,7 @@ impl View for SettingsView {
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit => Action::Exit,
-            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened | Event::LongPress { .. } => Action::None,
+            Event::Tick | Event::PowerDown | Event::Power | Event::PowerHold | Event::CoverClosed | Event::CoverOpened | Event::LongPress { .. } => Action::None,
             Event::SwipeLeft => {
                 self.next(ctx);
                 Action::None

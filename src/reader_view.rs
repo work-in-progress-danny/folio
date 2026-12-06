@@ -479,7 +479,7 @@ impl View for ReaderView {
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit => Action::Exit,
-            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened => Action::None,
+            Event::Tick | Event::PowerDown | Event::Power | Event::PowerHold | Event::CoverClosed | Event::CoverOpened => Action::None,
             Event::SwipeLeft => {
                 self.turn(ctx, true);
                 Action::None

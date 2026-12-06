@@ -15,6 +15,15 @@ pub struct Battery {
     pub charging: bool,
 }
 
+/// How a successful `Hw::suspend` ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Suspend {
+    /// The device suspended and has been woken again.
+    Slept,
+    /// The abort check fired before the device suspended.
+    Aborted,
+}
+
 pub trait Hw {
     fn battery(&mut self) -> Battery;
     /// Whether the frontlight has a warm/cold mixer.
@@ -24,8 +33,10 @@ pub trait Hw {
     /// Frontlight warmth 0 (cold) - 100 (warm), applied immediately.
     fn set_warmth(&mut self, percent: u32);
     /// Suspend to RAM. Blocks until the device wakes; `Err` if the kernel
-    /// (or a precondition such as a connected charger) refused.
-    fn suspend(&mut self) -> Result<(), String>;
+    /// (or a precondition such as a connected charger) refused. `abort` is polled while
+    /// entering suspend (it can take seconds); when it returns true the suspend is given up
+    /// and `Suspend::Aborted` returned without having slept.
+    fn suspend(&mut self, abort: &mut dyn FnMut() -> bool) -> Result<Suspend, String>;
     /// Local wall-clock time as (hour, minute); `None` if unavailable.
     fn local_time(&mut self) -> Option<(u32, u32)>;
     /// One-line battery summary for the log (capacity, status, charge, current, voltage).

@@ -1,7 +1,7 @@
 //! Kobo input: touch screen (event1), power button (event2) and the sleep-cover
 //! hall sensor (event0) via poll().
 
-use super::{Event, Input};
+use super::{Event, Input, PowerKey};
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -57,6 +57,7 @@ pub struct KoboInput {
     /// Range of raw ABS_MT_POSITION_Y.
     ry: Range,
     queue: VecDeque<Event>,
+    power_key: PowerKey,
     raw_logged: u32,
     // Touch tracking (single finger).
     down: bool,
@@ -107,6 +108,7 @@ impl KoboInput {
             rx,
             ry,
             queue: VecDeque::new(),
+            power_key: PowerKey::default(),
             raw_logged: 0,
             down: false,
             raw_x: 0,
@@ -243,6 +245,7 @@ impl Input for KoboInput {
         }
         // Forget everything queued or half-parsed.
         self.queue.clear();
+        self.power_key.clear();
         self.down = false;
         self.have_x = false;
         self.have_y = false;
@@ -251,11 +254,79 @@ impl Input for KoboInput {
         self.started_at = None;
     }
 
+    fn wake_pending(&mut self) -> bool {
+        // Zero-timeout poll of the power and cover fds only; touch data is left for `wait_wake`.
+        let mut fds = [
+            libc::pollfd { fd: self.power.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd { fd: self.cover.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 },
+        ];
+        // SAFETY: fds is a valid array of 2 pollfd.
+        let r = unsafe { libc::poll(fds.as_mut_ptr(), 2, 0) };
+        if r <= 0 {
+            return false;
+        }
+        let mut woke = false;
+        let mut buf = [0u8; 16 * 32];
+        // Only read what poll() reported ready: the devices are opened blocking.
+        if fds[0].revents & libc::POLLIN != 0 {
+            if let Ok(n) = self.power.read(&mut buf) {
+                for ev in buf[..n - n % 16].chunks_exact(16) {
+                    self.log_raw("power", ev);
+                    let ty = u16::from_ne_bytes([ev[8], ev[9]]);
+                    let code = u16::from_ne_bytes([ev[10], ev[11]]);
+                    let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);
+                    if ty == EV_KEY && code == KEY_POWER {
+                        match self.power_key.key(value, std::time::Instant::now()) {
+                            // Consumed: reported by the return value, not queued again.
+                            Some(Event::PowerDown) => woke = true,
+                            // The release of that press stays queued; `Pm::woke` swallows it.
+                            Some(e) => self.queue.push_back(e),
+                            None => {}
+                        }
+                    }
+                }
+            }
+        }
+        if fds[1].revents & libc::POLLIN != 0 {
+            let res = self.cover.as_mut().map(|f| f.read(&mut buf));
+            match res {
+                Some(Ok(n)) => {
+                    for ev in buf[..n - n % 16].chunks_exact(16) {
+                        self.log_raw("cover", ev);
+                        let ty = u16::from_ne_bytes([ev[8], ev[9]]);
+                        let code = u16::from_ne_bytes([ev[10], ev[11]]);
+                        let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);
+                        if ty == EV_KEY && (code == KEY_COVER_H || code == KEY_COVER_F1) {
+                            match value {
+                                1 => self.queue.push_back(Event::CoverClosed),
+                                0 => woke = true,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                Some(Err(e)) => {
+                    log!("cover read failed: {e} (sleep cover disabled)");
+                    self.cover = None;
+                }
+                None => {}
+            }
+        }
+        woke
+    }
+
     fn next_event(&mut self) -> Event {
         loop {
             if let Some(e) = self.queue.pop_front() {
                 return e;
             }
+            let now = std::time::Instant::now();
+            if let Some(e) = self.power_key.check_hold(now) {
+                return e;
+            }
+            // While a press waits to become a hold, wake in time to report it.
+            let hold_ms = self.power_key.until_hold(now).map(|d| (d.as_millis() as i32 + 1).max(1));
+            let timeout = hold_ms.map_or(TICK_MS, |m| m.min(TICK_MS));
             let mut fds = [
                 libc::pollfd { fd: self.touch.as_raw_fd(), events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: self.power.as_raw_fd(), events: libc::POLLIN, revents: 0 },
@@ -263,9 +334,15 @@ impl Input for KoboInput {
                 libc::pollfd { fd: self.cover.as_ref().map_or(-1, |f| f.as_raw_fd()), events: libc::POLLIN, revents: 0 },
             ];
             // SAFETY: fds is a valid array of 3 pollfd.
-            let r = unsafe { libc::poll(fds.as_mut_ptr(), 3, TICK_MS) };
+            let r = unsafe { libc::poll(fds.as_mut_ptr(), 3, timeout) };
             if r == 0 {
-                return Event::Tick;
+                if let Some(e) = self.power_key.check_hold(std::time::Instant::now()) {
+                    return e;
+                }
+                if timeout == TICK_MS {
+                    return Event::Tick;
+                }
+                continue;
             }
             if r < 0 {
                 let e = std::io::Error::last_os_error();
@@ -302,8 +379,10 @@ impl Input for KoboInput {
                             let ty = u16::from_ne_bytes([ev[8], ev[9]]);
                             let code = u16::from_ne_bytes([ev[10], ev[11]]);
                             let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);
-                            if ty == EV_KEY && code == KEY_POWER && value == 1 {
-                                self.queue.push_back(Event::Power);
+                            if ty == EV_KEY && code == KEY_POWER {
+                                if let Some(e) = self.power_key.key(value, std::time::Instant::now()) {
+                                    self.queue.push_back(e);
+                                }
                             }
                         }
                     }

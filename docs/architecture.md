@@ -5,7 +5,7 @@ rasterising), `quick-xml`, `zip`, `jpeg-decoder` and `png`. On Linux it also
 uses `libc` and `memmap2`. The release build is static (`musl`), optimised for
 size, with `panic = "abort"`.
 
-Three traits separate the program from the device, each with a real and a
+Five traits separate the program from the device, each with a real and a
 host implementation:
 
 | Trait | Device | Host |
@@ -14,6 +14,7 @@ host implementation:
 | `Input` (`src/input/`) | `KoboInput`: `/dev/input/event*` | `ScriptInput` |
 | `Hw` (`src/hw/`) | `KoboHw`: sysfs | `FakeHw` |
 | `Usb` (`src/usb.rs`) | `DeviceUsb`: sysfs and scripts | `FakeUsb` |
+| `Wifi` (`src/wifi.rs`) | `DeviceWifi`: scripts | `FakeWifi` |
 
 `--png` or `--no-png` selects the host set. Otherwise the device set is used,
 which exists only on Linux.
@@ -38,11 +39,12 @@ Each screen implements `View` (`src/ui.rs`): `enter` draws the first frame,
   slot; `CloseSettings`, `CloseContents` return to it.
 - `OpenUsb`, `UsbTransfer`, `UsbDismiss`, `UsbDisconnect`, `UsbRetry` go to
   the USB state machine.
+- `OpenWifi`, `WifiDone`, `WifiDismiss` go to the Wi-Fi flow.
 - `Exit` ends the program.
 
 Views: `LibraryView`, `ReaderView`, `ContentsView`, `SettingsView`, the USB
-views (`PromptView`, `StatusView`, `TransferView`, `FailView`) and a small
-`ErrorView` for a book that cannot be opened. The sleep screen is drawn by
+views (`PromptView`, `StatusView`, `TransferView`, `FailView`), `WifiView`
+and a small `ErrorView` for a book that cannot be opened. The sleep screen is drawn by
 `src/power.rs`, not by a view.
 
 `Ctx` is the shared context passed to every view: display, canvas, fonts,
@@ -68,7 +70,10 @@ Some screens position controls with pixel constants chosen for that size.
 
 `KoboInput` polls three devices: touch (`/dev/input/event1`), power button
 (`event2`) and the sleep-cover sensor (`event0`, optional). A one-second poll
-timeout produces `Tick`.
+timeout produces `Tick`. The power key becomes `PowerDown` when pressed,
+`Power` when released within two seconds (a short press), or `PowerHold` once
+it has been down for two seconds (the poll timeout is shortened so this fires
+with no other input); the release after a hold produces nothing.
 
 Touch is single-finger. Raw coordinates are mapped in one function,
 `map_touch`: swap the axes, then mirror X. A gesture is decided when the
@@ -139,33 +144,99 @@ a temporary file and a rename:
 
 ## Power
 
-`Pm::filter` (`src/power.rs`) sees every event while awake. The power
-button, a closed cover, or enough idle ticks start `sleep()`:
+`Pm::filter` (`src/power.rs`) sees every event while awake. A short power
+press (`Power`), a closed cover, or enough idle ticks start `sleep()`.
+`PowerHold` saves state like a sleep entry, draws "Powered off" and exits with
+code 44. `PowerDown` is swallowed while awake. `sleep()` works as follows:
 
 1. Save, draw the sleep screen with a full refresh, turn the light off.
 2. If charging, wait on the sleep screen without suspending.
-3. Otherwise arm the clock alarm for the power-off deadline and suspend.
-4. On return, a power-button or cover-open event within about three seconds
+3. Otherwise arm the clock alarm for the power-off deadline and suspend. Entering
+   suspend takes several seconds, so it polls for a wake press or cover-open
+   and aborts, which counts as a real wake.
+4. On return, a power-button press (`PowerDown`) or cover-open event within about three seconds
    is a real wake. Anything else is spurious: suspend again, up to five
    times in a row, then wait 30 seconds and start over. Folio never wakes the
    screen on its own because suspend failed.
 5. If the deadline has passed, draw "Powered off" and exit with code 44; the
    launcher runs `poweroff`.
 6. On a real wake, ignore input for half a second, redraw, restore the light.
+   `Pm` then ignores `Power` and `PowerHold` until the next `PowerDown`, so the
+   release or hold of the waking press neither sleeps nor powers off.
 
 Power and cover events are ignored on the USB screens, because the user
-partition may be unmounted.
+partition may be unmounted, and on the Wi-Fi screens, so a session is never
+cut short by sleep.
 
 ## USB transfer
 
-`src/usb_flow.rs` is a state machine: Normal → Prompt → Transfer → Normal,
-with a failure screen on either side. Starting a transfer drops every view
-first so no file on the partition is open, then runs `usb-enable.sh`. Leaving
+`src/usb_flow.rs` is a state machine: Normal → Transfer → Normal, with a
+failure screen on either side. Only the USB menu button starts a transfer:
+with a host connected (`host_connected()`) it starts at once, without one it
+shows the no-cable Prompt ("Try anyway" / "Back"). Plugging a cable in does
+nothing, awake or asleep (a plug never wakes the device). Starting a transfer
+drops every view first so no file on the partition is open, then runs `usb-enable.sh`. Leaving
 runs `usb-disable.sh`, reloads settings and state, and rescans the library.
+
+Host detection (`is_host` in `src/usb.rs`): a `power_supply/usb/online` file
+decides when it exists. The Clara BW has none, so a computer is `USB=1` in
+`/sys/class/extcon/extcon0/state` or `charger_type` `SDP`/`CDP` in
+`/sys/class/power_supply/bd71827_bat`; with neither file readable, any
+external power counts. Measured: Mac `charger_type=SDP extcon=USB=1,USB_HOST=0`
+(`charger_type` can read `NONE` briefly while extcon is already right); wall
+charger `charger_type=DCP extcon=USB=0,USB_HOST=0`; unplugged
+`charger_type=NONE extcon=USB=0,USB_HOST=0`. Leaving transfer mode on unplug
+uses `power_present()` (battery status not `Discharging`), not host detection.
 
 After a transfer, `new_build_present` compares the running program and
 scripts with the copies on the partition. If they differ, Folio exits with
 code 43 and the launcher starts the new build.
+
+## Library menu
+
+`menu::library_buttons(wifi)` is the one list behind both drawing and taps:
+Aa Text, USB, Wi-Fi (only if `Wifi::available()`, i.e. `wifi-enable.sh` sits
+next to the binary). `Layout::buttons` and the tap mapping in `LibraryView`
+derive from it, so the row can be two or three buttons wide. The reader menu
+is a fixed row of four. Neither menu has a button to exit or power off.
+
+## Wi-Fi transfer
+
+`src/wifi_flow.rs` is a smaller state machine on `App` (`Off`, `On`, `Fail`).
+Opening it shows "Connecting", runs `wifi-enable.sh` (join the saved network,
+print the IPv4 address as the last line of stdout), starts the server and shows
+`WifiView` with the address. **Done** shows "Finishing up", stops the server,
+runs `wifi-disable.sh` and reloads the library like the end of a USB transfer.
+A failure at either end shows `FailView`; Back returns to the library.
+
+`src/wifi_server.rs` is an accept thread plus one thread per connection (at most 8 alive, so a
+silent browser socket blocks nobody) with `std::net` only. Routes: `GET /` (the page), `GET /api/books` (JSON list),
+`GET /api/books/<path>` (download), `PUT /api/books/<name>[?replace=1]`
+(upload), `DELETE /api/books/<path>`. An upload goes to a dot-file
+`.<name>.part`, which the library scan skips, is checked for the `PK` zip
+signature, and is renamed into place. Starting the server deletes leftover
+`.*.epub.part` files in the library root.
+
+Safety rules:
+
+- Session only. The server and the radio exist from "Connecting" to "Finishing
+  up" and nowhere else. The device does not sleep while it runs and ignores the
+  power button and cover; no USB prompt replaces the screen.
+- Same network, no authentication. Anyone who can reach the address can add,
+  fetch and delete books.
+- Path rules (a pure, unit-tested function): percent-decode, then reject empty,
+  `.` and `..` components, any component starting with `.`, backslashes, NUL
+  and control characters. The last component must end in `.epub` and not in
+  `.kepub.epub`. An upload is exactly one component. Download and delete need
+  a regular file, with no symlink on the way.
+- The `Host` header must be an IP address or `localhost` (DNS-rebinding
+  guard). No CORS headers are sent and `OPTIONS` gets 405, so other sites'
+  pages cannot upload or delete.
+- 10 minutes without a request ends the session.
+- The release build aborts on panic, so the server never indexes, unwraps or
+  does unchecked arithmetic on request data; any I/O error ends that request.
+
+`folio --serve` runs the server alone on the host for development.
 
 ## Boot health
 

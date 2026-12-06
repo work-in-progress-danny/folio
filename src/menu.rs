@@ -1,6 +1,6 @@
 //! The menu panel shared by the library and the reader: drawn over the top of the screen,
-//! full width, ending in a heavy rule. Holds the frontlight rows and a row of buttons (three in the
-//! library, four in the reader).
+//! full width, ending in a heavy rule. Holds the frontlight rows and a row of buttons (two or three
+//! in the library, four in the reader).
 
 use crate::display::{Rect, Refresh};
 use crate::gfx::Face;
@@ -60,6 +60,42 @@ pub enum Hit {
     Outside,
 }
 
+/// A button of the library menu. The list from `library_buttons` is what is drawn and what a tap
+/// maps to, so the two cannot drift apart.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LibButton {
+    Text,
+    Usb,
+    Wifi,
+}
+
+impl LibButton {
+    pub fn label(self) -> &'static str {
+        match self {
+            LibButton::Text => "Aa Text",
+            LibButton::Usb => "USB",
+            LibButton::Wifi => "Wi-Fi",
+        }
+    }
+
+    pub fn action(self) -> Action {
+        match self {
+            LibButton::Text => Action::OpenSettings,
+            LibButton::Usb => Action::OpenUsb,
+            LibButton::Wifi => Action::OpenWifi,
+        }
+    }
+}
+
+/// The library menu's buttons, left to right (Wi-Fi only when its transfer is installed).
+pub fn library_buttons(wifi: bool) -> Vec<LibButton> {
+    let mut v = vec![LibButton::Text, LibButton::Usb];
+    if wifi {
+        v.push(LibButton::Wifi);
+    }
+    v
+}
+
 /// Vertical layout of a panel (pixels from the top of the screen).
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
@@ -67,6 +103,8 @@ pub struct Layout {
     pub light_y: i32,
     pub warm_y: Option<i32>,
     pub btn_y: i32,
+    /// Number of buttons in the row.
+    pub buttons: usize,
     pub rule_y: i32,
     /// Total height; the panel is the rect (0, 0, w, h).
     pub h: i32,
@@ -74,10 +112,11 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(ctx: &Ctx, kind: Kind) -> Layout {
-        Layout::with_warmth(ctx.hw.has_warmth(), kind)
+        Layout::with_warmth(ctx.hw.has_warmth(), kind, ctx.wifi_available)
     }
 
-    pub fn with_warmth(warmth: bool, kind: Kind) -> Layout {
+    /// `wifi`: the library row has the Wi-Fi button (ignored for the reader).
+    pub fn with_warmth(warmth: bool, kind: Kind, wifi: bool) -> Layout {
         let rows = if warmth { 2 } else { 1 };
         let (light_y, btn_y, last_bottom);
         match kind {
@@ -93,21 +132,17 @@ impl Layout {
             }
         }
         let rule_y = last_bottom + 22;
-        Layout { kind, light_y, warm_y: warmth.then_some(light_y + ROW_PITCH), btn_y, rule_y, h: rule_y + RULE_H }
-    }
-
-    /// Number of buttons in the row.
-    pub fn buttons(&self) -> usize {
-        match self.kind {
-            Kind::Library => 3,
+        let buttons = match kind {
+            Kind::Library => library_buttons(wifi).len(),
             Kind::Reader => 4,
-        }
+        };
+        Layout { kind, light_y, warm_y: warmth.then_some(light_y + ROW_PITCH), btn_y, buttons, rule_y, h: rule_y + RULE_H }
     }
 
-    /// Rect of button `i` (0..`buttons()`): equal widths, equal gaps.
+    /// Rect of button `i` (0..`buttons`): equal widths, equal gaps.
     pub fn button(&self, w: i32, i: usize) -> (i32, i32, i32, i32) {
         let m = self.kind.margin();
-        let n = self.buttons() as i32;
+        let n = self.buttons as i32;
         let bw = (w - 2 * m - (n - 1) * BTN_GAP) / n;
         (m + i as i32 * (bw + BTN_GAP), self.btn_y, bw, BTN_H)
     }
@@ -184,7 +219,7 @@ pub fn draw(ctx: &mut Ctx, kind: Kind, title: &str, detail: &str, right: &str, s
             let base = library_base(ctx);
             ctx.text(Face::Bold, 44.0, LIBRARY_MARGIN as f32, base, "Library");
             ctx.icon_button(icon_rect(w), Icon::Close);
-            vec!["Aa Text".into(), "USB transfer".into(), ctx.exit_label().into()]
+            library_buttons(ctx.wifi_available).iter().map(|b| b.label().to_string()).collect()
         }
         Kind::Reader => {
             let max = (w - 2 * READER_MARGIN - STATUS_W - 20) as f32;
@@ -231,7 +266,7 @@ pub fn hit_test(lay: &Layout, w: i32, x: i32, y: i32) -> Hit {
     if let Some(h) = lay.warm_y.and_then(|wy| row(wy, Hit::WarmDown, Hit::WarmUp)) {
         return h;
     }
-    for i in 0..lay.buttons() {
+    for i in 0..lay.buttons {
         if hit(lay.button(w, i), x, y) {
             return Hit::Button(i);
         }
@@ -256,4 +291,54 @@ pub fn adjust(ctx: &mut Ctx, kind: Kind, warmth: bool, up: bool) {
     draw_row(ctx, kind, y, label, value);
     let w = ctx.canvas.w;
     ctx.present(Rect { x: 0, y: y as u32, w, h: CTRL_H as u32 }, Refresh::Page);
+}
+
+/// Script tokens that open the library menu and tap `b` (test hardware: 1072 px wide, with warmth).
+#[cfg(test)]
+pub(crate) fn tap_button(wifi: bool, b: LibButton) -> String {
+    let i = library_buttons(wifi).iter().position(|&x| x == b).expect("button not in this layout");
+    let (x, y, w, h) = Layout::with_warmth(true, Kind::Library, wifi).button(1072, i);
+    let (ix, iy, iw, ih) = icon_rect(1072);
+    format!("tap:{},{};tap:{},{}", ix + iw / 2, iy + ih / 2, x + w / 2, y + h / 2)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_row_follows_wifi_availability() {
+        use LibButton::*;
+        assert_eq!(library_buttons(true), [Text, Usb, Wifi]);
+        assert_eq!(library_buttons(false), [Text, Usb]);
+        assert_eq!(Layout::with_warmth(true, Kind::Library, true).buttons, 3);
+        assert_eq!(Layout::with_warmth(true, Kind::Library, false).buttons, 2);
+        assert_eq!(Layout::with_warmth(true, Kind::Reader, false).buttons, 4);
+        assert_eq!(Layout::with_warmth(true, Kind::Reader, true).buttons, 4);
+    }
+
+    #[test]
+    fn taps_hit_the_buttons_that_are_drawn_in_both_layouts() {
+        for wifi in [true, false] {
+            let lay = Layout::with_warmth(true, Kind::Library, wifi);
+            let list = library_buttons(wifi);
+            let mut prev_right = 0;
+            for (i, b) in list.iter().enumerate() {
+                let (x, y, w, h) = lay.button(1072, i);
+                assert!(x >= prev_right, "button {i} overlaps the previous one");
+                prev_right = x + w;
+                assert!(x + w <= 1072 - LIBRARY_MARGIN);
+                assert_eq!(hit_test(&lay, 1072, x + w / 2, y + h / 2), Hit::Button(i));
+                let want = match b {
+                    LibButton::Text => matches!(b.action(), Action::OpenSettings),
+                    LibButton::Usb => matches!(b.action(), Action::OpenUsb),
+                    LibButton::Wifi => matches!(b.action(), Action::OpenWifi),
+                };
+                assert!(want, "{b:?}");
+            }
+            // Nothing past the last button.
+            let (x, y, w, h) = lay.button(1072, list.len() - 1);
+            assert_eq!(hit_test(&lay, 1072, x + w + 5, y + h / 2), Hit::Inside);
+        }
+    }
 }

@@ -109,7 +109,7 @@ impl View for CoverView {
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
             Event::Quit => Action::Exit,
-            Event::Tick | Event::Power | Event::CoverClosed | Event::CoverOpened | Event::LongPress { .. } | Event::SwipeUp | Event::SwipeDown => Action::None,
+            Event::Tick | Event::PowerDown | Event::Power | Event::PowerHold | Event::CoverClosed | Event::CoverOpened | Event::LongPress { .. } | Event::SwipeUp | Event::SwipeDown => Action::None,
             Event::SwipeLeft => {
                 self.step(ctx, 1);
                 Action::None

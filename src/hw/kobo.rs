@@ -1,6 +1,6 @@
 //! Kobo Clara BW (spaBW, MediaTek) hardware access via sysfs.
 
-use super::{Battery, Hw};
+use super::{Battery, Hw, Suspend};
 use std::collections::HashSet;
 use std::io::Write;
 use std::path::Path;
@@ -20,6 +20,8 @@ const WAKE_ALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 /// `mem` writes are refused (EPERM) until the e-ink driver's pipeline has gone idle.
 const SUSPEND_TRIES: u32 = 15;
 const SUSPEND_RETRY_MS: u64 = 400;
+/// Longest stretch of suspend entry without polling the abort check.
+const ABORT_SLICE_MS: u64 = 100;
 
 pub struct KoboHw {
     warned: HashSet<&'static str>,
@@ -80,6 +82,20 @@ impl KoboHw {
     }
 }
 
+/// Sleep `ms` in slices of at most `ABORT_SLICE_MS`; true as soon as `abort` says so.
+fn sleep_abortable(ms: u64, abort: &mut dyn FnMut() -> bool) -> bool {
+    let mut left = ms;
+    while left > 0 {
+        let slice = left.min(ABORT_SLICE_MS);
+        std::thread::sleep(Duration::from_millis(slice));
+        left -= slice;
+        if abort() {
+            return true;
+        }
+    }
+    false
+}
+
 impl Hw for KoboHw {
     fn battery(&mut self) -> Battery {
         let percent = self.read("battery capacity", "capacity").and_then(|s| s.parse::<u32>().ok()).map(|p| p.min(100));
@@ -107,15 +123,30 @@ impl Hw for KoboHw {
     }
 
     /// Sequence from Plato's suspend.sh / resume.sh and KOReader's `Kobo:suspend`, `_doSuspend`, `resume`.
-    fn suspend(&mut self) -> Result<(), String> {
+    fn suspend(&mut self, abort: &mut dyn FnMut() -> bool) -> Result<Suspend, String> {
         // KOReader: on MTK any suspend while plugged in hangs the kernel; never try it.
         if self.battery().charging {
             return Err("charger connected (suspend would hang the kernel on MTK)".into());
         }
+        let began = std::time::Instant::now();
+        // Entering suspend takes seconds with nothing reading input: `abort` (a wake press) is
+        // polled in slices of at most ABORT_SLICE_MS. Give up, undoing the flag if it was set.
+        let aborted = |this: &mut Self, flagged: bool| {
+            if flagged {
+                let _ = this.write("state-extended", STATE_EXTENDED, "0");
+            }
+            log!("hw: suspend aborted by a wake press after {} ms", began.elapsed().as_millis());
+            Ok(Suspend::Aborted)
+        };
+        if abort() {
+            return aborted(self, false);
+        }
         // Flag subsystems (touch panel etc.) for suspend.
         self.write("state-extended", STATE_EXTENDED, "1")?;
         // Both reference sequences sleep 2 s between the two writes ("because of reasons").
-        std::thread::sleep(Duration::from_secs(2));
+        if sleep_abortable(2000, abort) {
+            return aborted(self, true);
+        }
         // SAFETY: sync() takes no arguments and has no failure mode.
         unsafe { libc::sync() };
         // The first writes after the screen was drawn usually fail with EPERM until the e-ink
@@ -123,6 +154,9 @@ impl Hw for KoboHw {
         let first = std::time::Instant::now();
         let mut tries = 0;
         let (r, wall, waited_ms) = loop {
+            if abort() {
+                return aborted(self, true);
+            }
             tries += 1;
             let waited_ms = first.elapsed().as_millis();
             let wall = std::time::SystemTime::now();
@@ -131,7 +165,9 @@ impl Hw for KoboHw {
                 Err(e) => e,
             };
             if e.raw_os_error() == Some(1) && tries < SUSPEND_TRIES {
-                std::thread::sleep(Duration::from_millis(SUSPEND_RETRY_MS));
+                if sleep_abortable(SUSPEND_RETRY_MS, abort) {
+                    return aborted(self, true);
+                }
                 continue;
             }
             let msg = format!("write \"mem\" to {STATE}: {e}");
@@ -175,7 +211,7 @@ impl Hw for KoboHw {
         let _ = self.write("state-extended", STATE_EXTENDED, "0");
         // KOReader's resume(): "wait a bit (0.1 sec) for the kernel to catch up".
         std::thread::sleep(Duration::from_millis(100));
-        r
+        r.map(|()| Suspend::Slept)
     }
 
     fn local_time(&mut self) -> Option<(u32, u32)> {

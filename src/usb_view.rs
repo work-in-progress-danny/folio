@@ -8,7 +8,7 @@ use crate::ui::*;
 const BTN_W: i32 = 912;
 const BTN_H: i32 = 150;
 
-fn btn_rect(w: i32, y: i32) -> (i32, i32, i32, i32) {
+pub(crate) fn btn_rect(w: i32, y: i32) -> (i32, i32, i32, i32) {
     ((w - BTN_W) / 2, y, BTN_W, BTN_H)
 }
 
@@ -30,7 +30,7 @@ fn wrap(ctx: &Ctx, face: Face, px: f32, text: &str, max_w: f32) -> Vec<String> {
     out
 }
 
-fn draw_wrapped(ctx: &mut Ctx, px: f32, text: &str, mut y: i32, line_h: i32, centered: bool) -> i32 {
+pub(crate) fn draw_wrapped(ctx: &mut Ctx, px: f32, text: &str, mut y: i32, line_h: i32, centered: bool) -> i32 {
     let w = ctx.w();
     for l in wrap(ctx, Face::Regular, px, text, (w - 2 * MARGIN) as f32) {
         if centered {
@@ -43,11 +43,9 @@ fn draw_wrapped(ctx: &mut Ctx, px: f32, text: &str, mut y: i32, line_h: i32, cen
     y
 }
 
-/// "Connected to a computer": transfer or just charge. Without a cable (opened from the
-/// Library) it says so and offers "Try anyway" / "Back".
-pub struct PromptView {
-    pub cable: bool,
-}
+/// Opened from the Library with no computer connected: says so and offers "Try anyway" /
+/// "Back". (A connected computer starts the transfer without asking.)
+pub struct PromptView;
 
 impl PromptView {
     fn rects(&self, w: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
@@ -60,17 +58,10 @@ impl View for PromptView {
         ctx.clear();
         let w = ctx.w();
         let (a, b) = self.rects(w);
-        if self.cable {
-            ctx.text_centered(Face::Bold, 56.0, 0, w, 400, "Connected to a computer");
-            draw_wrapped(ctx, 34.0, "Copy books over USB, or just charge.", 480, 48, true);
-            ctx.button(a, "Transfer files");
-            ctx.button(b, "Just charge");
-        } else {
-            ctx.text_centered(Face::Bold, 56.0, 0, w, 400, "USB transfer");
-            draw_wrapped(ctx, 34.0, "No USB cable detected.", 480, 48, true);
-            ctx.button(a, "Try anyway");
-            ctx.button(b, "Back");
-        }
+        ctx.text_centered(Face::Bold, 56.0, 0, w, 400, "USB transfer");
+        draw_wrapped(ctx, 34.0, "No USB cable detected.", 480, 48, true);
+        ctx.button(a, "Try anyway");
+        ctx.button(b, "Back");
         ctx.present_all(Refresh::Full);
     }
 
@@ -142,11 +133,22 @@ impl View for TransferView {
     }
 }
 
+/// What the failure screen's button says and does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FailKind {
+    /// USB: "Back" after a failed enable.
+    UsbBack,
+    /// USB: "Retry" after a failed disable.
+    UsbRetry,
+    /// Wi-Fi: "Back" after a failure to start or finish.
+    WifiBack,
+}
+
 /// A failed enable (button "Back") or disable (button "Retry") with the script's last lines.
 pub struct FailView {
     pub title: &'static str,
     pub msg: String,
-    pub retry: bool,
+    pub kind: FailKind,
 }
 
 impl FailView {
@@ -162,7 +164,7 @@ impl View for FailView {
         ctx.text_centered(Face::Bold, 48.0, 0, w, 260, self.title);
         let msg = self.msg.clone();
         draw_wrapped(ctx, 28.0, &msg, 360, 40, false);
-        ctx.button(self.button(w), if self.retry { "Retry" } else { "Back" });
+        ctx.button(self.button(w), if self.kind == FailKind::UsbRetry { "Retry" } else { "Back" });
         ctx.present_all(Refresh::Full);
     }
 
@@ -170,10 +172,10 @@ impl View for FailView {
         match ev {
             Event::Quit => Action::Exit,
             Event::Tap { x, y } if hit(self.button(ctx.w()), x, y) => {
-                if self.retry {
-                    Action::UsbRetry
-                } else {
-                    Action::UsbDismiss
+                match self.kind {
+                    FailKind::UsbRetry => Action::UsbRetry,
+                    FailKind::UsbBack => Action::UsbDismiss,
+                    FailKind::WifiBack => Action::WifiDismiss,
                 }
             }
             _ => Action::None,

@@ -5,6 +5,7 @@
 use crate::ascii_cover;
 use crate::display::Refresh;
 use crate::gfx::Face;
+use crate::hw::Suspend;
 use crate::input::{Event, Input};
 use crate::ui::*;
 
@@ -28,6 +29,8 @@ pub enum Intercept {
     Swallow,
     /// Go to sleep now.
     Sleep,
+    /// Power off now (the power key was held).
+    PowerOff,
     /// Not ours; give it to the view.
     Forward,
 }
@@ -35,11 +38,19 @@ pub enum Intercept {
 pub struct Pm {
     idle_ticks: u32,
     status_ticks: u32,
+    /// Set after waking: `Power` and `PowerHold` belong to the press that woke the device (or
+    /// to nothing, after a cover wake) until the next `PowerDown`.
+    ignore_power: bool,
 }
 
 impl Pm {
     pub fn new() -> Pm {
-        Pm { idle_ticks: 0, status_ticks: 0 }
+        Pm { idle_ticks: 0, status_ticks: 0, ignore_power: false }
+    }
+
+    /// Call after `sleep` returned `Woke`: ignore the release or hold of the waking press.
+    pub fn woke(&mut self) {
+        self.ignore_power = true;
     }
 
     /// Reset the idle clock (after waking, or after a sleep attempt that failed).
@@ -49,7 +60,16 @@ impl Pm {
 
     pub fn filter(&mut self, ev: Event, ctx: &mut Ctx, view: &mut dyn View) -> Intercept {
         match ev {
-            Event::Power | Event::CoverClosed => Intercept::Sleep,
+            Event::CoverClosed => Intercept::Sleep,
+            Event::PowerDown => {
+                self.ignore_power = false;
+                self.idle_ticks = 0;
+                Intercept::Swallow
+            }
+            Event::Power if self.ignore_power => Intercept::Swallow,
+            Event::PowerHold if self.ignore_power => Intercept::Swallow,
+            Event::Power => Intercept::Sleep,
+            Event::PowerHold => Intercept::PowerOff,
             // Waking is handled in `sleep`; a stray open while awake means nothing.
             Event::CoverOpened => Intercept::Swallow,
             Event::Tick => {
@@ -248,7 +268,7 @@ fn wait_wake(input: &mut dyn Input) -> Wake {
     let mut ticks = 0;
     loop {
         match input.next_event() {
-            Event::Power | Event::CoverOpened => return Wake::Real,
+            Event::PowerDown | Event::CoverOpened => return Wake::Real,
             Event::Quit => return Wake::Quit,
             Event::Tick => {
                 ticks += 1;
@@ -284,13 +304,27 @@ fn draw_power_off_screen(ctx: &mut Ctx) {
     ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, "Hold the power button to start");
 }
 
-fn power_off(ctx: &mut Ctx) -> SleepEnd {
-    log!("sleep: power-off deadline reached");
+/// Show the power-off screen; the caller then exits with `EXIT_POWER_OFF`.
+fn show_power_off(ctx: &mut Ctx) {
     // An armed alarm could switch the device straight back on.
     ctx.hw.clear_wake_alarm();
     draw_power_off_screen(ctx);
     ctx.present_all(Refresh::Full);
+}
+
+fn power_off(ctx: &mut Ctx) -> SleepEnd {
+    log!("sleep: power-off deadline reached");
+    show_power_off(ctx);
     SleepEnd::PowerOff
+}
+
+/// Power off by hand (power key held): persist state as a sleep entry does, then show the
+/// power-off screen. The caller exits with `EXIT_POWER_OFF`.
+pub fn power_off_now(ctx: &mut Ctx, view: &mut dyn View) {
+    log!("power: long press, powering off");
+    view.on_sleep(ctx);
+    ctx.settings.save();
+    show_power_off(ctx);
 }
 
 /// Stay on the sleep screen for `BACKOFF_TICKS` ticks. `Some` = a real wake or Quit ended it early.
@@ -298,7 +332,7 @@ fn backoff(input: &mut dyn Input) -> Option<Wake> {
     let mut ticks = 0;
     loop {
         match input.next_event() {
-            Event::Power | Event::CoverOpened => return Some(Wake::Real),
+            Event::PowerDown | Event::CoverOpened => return Some(Wake::Real),
             Event::Quit => return Some(Wake::Quit),
             Event::Tick => {
                 ticks += 1;
@@ -313,8 +347,15 @@ fn backoff(input: &mut dyn Input) -> Option<Wake> {
 
 /// Show the sleep screen, switch the light off and suspend until a real wake-up,
 /// then restore the light and redraw `view`. Only a real wake, Quit or the power-off
-/// deadline ends it: failures back off on the sleep screen and try again.
-pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Option<SleepInfo>) -> SleepEnd {
+/// deadline ends it: failures back off on the sleep screen and try again. A computer that
+/// appears on USB while asleep (`host` turning true) wakes like a power press; a plain charger
+/// does not, nor does a computer that was already attached when the sleep began.
+pub fn sleep(
+    ctx: &mut Ctx,
+    input: &mut dyn Input,
+    view: &mut dyn View,
+    info: Option<SleepInfo>,
+) -> SleepEnd {
     log!("sleep: going to sleep");
     view.on_sleep(ctx);
     ctx.settings.save();
@@ -335,7 +376,7 @@ pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Op
             // If the charger is unplugged meanwhile, fall through to a real suspend.
             // Never powers off or arms the alarm here.
             match input.next_event() {
-                Event::Power | Event::CoverOpened => {
+                Event::PowerDown | Event::CoverOpened => {
                     log!("sleep: woken from charging sleep");
                     break;
                 }
@@ -352,12 +393,18 @@ pub fn sleep(ctx: &mut Ctx, input: &mut dyn Input, view: &mut dyn View, info: Op
                 log!("sleep: could not arm wake alarm: {e}");
             }
         }
-        let reason = match ctx.hw.suspend() {
+        // Bound first so the closure's borrow of `input` ends before `wait_wake` uses it.
+        let suspended = ctx.hw.suspend(&mut || input.wake_pending());
+        let reason = match suspended {
             Err(e) => {
                 log!("sleep: suspend failed: {e}");
                 "suspend failed"
             }
-            Ok(()) => match wait_wake(input) {
+            Ok(Suspend::Aborted) => {
+                log!("sleep: woken by power key or cover (before suspend)");
+                break;
+            }
+            Ok(Suspend::Slept) => match wait_wake(input) {
                 Wake::Real => {
                     log!("sleep: woken by power key or cover");
                     break;
@@ -459,7 +506,8 @@ mod tests {
         let mut input = ScriptInput::parse(script, None).unwrap();
         let fonts = Fonts::new(vec![FamilySpec { name: BUILTIN_NAME.to_string(), src: Src::Builtin }], BUILTIN_NAME).unwrap();
         let usb = Box::new(crate::usb::FakeUsb { shared: Default::default() });
-        let code = App::new(&mut display, &mut input, fonts, root, dir.clone(), usb, hw).run(None);
+        let wifi = Box::new(crate::wifi::FakeWifi::new(false));
+        let code = App::new(&mut display, &mut input, fonts, root, dir.clone(), usb, wifi, hw).run(None);
         std::fs::remove_dir_all(&dir).ok();
         Run { frames: display.log, code }
     }
@@ -479,6 +527,67 @@ mod tests {
         assert_eq!(lights, ["brightness 20", "brightness 0", "brightness 20"]);
         // enter, sleep screen, redraw: all Full.
         assert_eq!(r.modes(), [Refresh::Full, Refresh::Full, Refresh::Full]);
+    }
+
+    #[test]
+    fn early_wake_press_aborts_the_suspend_and_does_not_resleep() {
+        let mut hw = FakeHw::new();
+        // power sleeps; wakeearly = a press during suspend entry (suspend aborted, awake) plus its
+        // release Power, which is swallowed, ticks stay awake; then power sleeps and power wakes.
+        let r = run("early", "power;wakeearly;tick;tick;tick;power;power", &mut hw, None);
+        assert_eq!(r.code, 0);
+        assert_eq!(count(&hw, "suspend aborted"), 1);
+        assert_eq!(hw.suspends, 1, "only the later, normal sleep suspends");
+        assert_eq!(count(&hw, "brightness 0"), 2);
+        assert_eq!(count(&hw, "brightness 20"), 3, "startup, early wake, normal wake");
+        assert_eq!(hw.brightness, 20);
+        // enter, sleep screen, redraw, sleep screen, redraw.
+        assert_eq!(r.modes(), [Refresh::Full; 5]);
+    }
+
+    #[test]
+    fn early_wake_then_ticks_stays_awake() {
+        let mut hw = FakeHw::new();
+        let r = run("early2", "power;wakeearly;tick;tick;tick", &mut hw, None);
+        assert_eq!((r.code, hw.suspends, hw.brightness), (0, 0, 20));
+        assert_eq!(r.frames.len(), 3);
+    }
+
+    #[test]
+    fn wake_with_a_hold_does_not_power_off_and_power_sleeps_again() {
+        let mut hw = FakeHw::new();
+        // powerhold = PowerDown (wakes), PowerHold (the waking press, ignored); power sleeps again.
+        let r = run("wakehold", "power;powerhold;power", &mut hw, None);
+        assert_eq!(r.code, 0);
+        assert_eq!(hw.suspends, 2);
+        assert_eq!(count(&hw, "brightness 20"), 2, "startup and the one wake");
+    }
+
+    #[test]
+    fn wake_with_a_press_stays_awake_then_a_hold_powers_off() {
+        let mut hw = FakeHw::new();
+        // The Power of the waking press is ignored; the later hold powers off.
+        let r = run("waketap", "power;power;powerhold", &mut hw, None);
+        assert_eq!(r.code, 44);
+        assert_eq!(hw.suspends, 1);
+        assert!(hw.alarm.is_none());
+        assert_eq!(r.modes().last(), Some(&Refresh::Full));
+    }
+
+    #[test]
+    fn wake_with_the_cover_then_a_press_sleeps() {
+        let mut hw = FakeHw::new();
+        // No press is pending after a cover wake: the next press starts with PowerDown.
+        let r = run("wakecover", "coverclose;coveropen;power;power", &mut hw, None);
+        assert_eq!(r.code, 0);
+        assert_eq!(hw.suspends, 2);
+    }
+
+    #[test]
+    fn power_down_alone_does_nothing_awake() {
+        let mut hw = FakeHw::new();
+        run("downonly", "tick;quit", &mut hw, None);
+        assert_eq!(hw.suspends, 0);
     }
 
     #[test]
@@ -614,8 +723,8 @@ mod tests {
         fn set_warmth(&mut self, p: u32) {
             self.inner.set_warmth(p)
         }
-        fn suspend(&mut self) -> Result<(), String> {
-            self.inner.suspend()
+        fn suspend(&mut self, abort: &mut dyn FnMut() -> bool) -> Result<Suspend, String> {
+            self.inner.suspend(abort)
         }
         fn local_time(&mut self) -> Option<(u32, u32)> {
             self.reads += 1;
