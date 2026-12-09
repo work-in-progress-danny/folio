@@ -20,6 +20,7 @@ mod marks;
 mod menu;
 mod power;
 mod reader_view;
+mod screensaver;
 mod settings;
 mod settings_view;
 mod state;

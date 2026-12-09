@@ -31,7 +31,8 @@ Screenshots are rendered on a computer with `--png` at the device's
 - **Frontlight.** Brightness, and warmth on hardware that has it.
 - **Sleep.** A short press of the power button, the sleep cover, or an idle
   timeout suspend the device. Holding the power button for two seconds powers
-  it off; after three hours asleep it powers off by itself.
+  it off; after three hours asleep it powers off by itself. With no book open, the
+  sleep screen shows one of ten built-in pixel-art posters of classical paintings.
 - **USB transfer.** Exports the user partition to a computer as a USB drive
   without leaving Folio. It starts by itself when a computer connects.
 - **Wi-Fi transfer.** Serves a small web page over your Wi-Fi so a phone or

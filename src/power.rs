@@ -127,6 +127,30 @@ const CELL_PX: f32 = 24.0;
 /// Height of the picker's control bar: the plate stays above it when there is no status patch.
 pub const PICKER_BAR_H: i32 = 130;
 
+/// Status patch, bottom-right: "Sleeping" then the battery on one line, on a white patch that
+/// starts on a whole cell of the grid (origin `gx`, `gy`, cell `cw` x `ch`) and runs to the screen
+/// edges. Returns the patch's top edge.
+fn draw_status_patch(ctx: &mut Ctx, gx: i32, gy: i32, cw: i32, ch: i32) -> i32 {
+    let (w, h) = (ctx.w(), ctx.h());
+    let b = ctx.hw.battery();
+    let pct = b.percent.map_or("--".to_string(), |p| format!("{p}%"));
+    let st = Status { text: pct, charging: b.charging };
+    let sw = ctx.status_width(&st);
+    let lw = ctx.fonts.text_width(Face::Regular, 26.0, "Sleeping").ceil() as i32;
+    let content = lw + 16 + sw;
+    let (patch_w, patch_h) = (16 + content + 24, 10 + 32 + 10);
+    // Leftmost/topmost whole cell that still leaves room; the patch runs to the screen edges.
+    let c0 = (w - patch_w - gx).div_euclid(cw);
+    let r0 = (h - patch_h - gy).div_euclid(ch);
+    let (patch_x, patch_y) = (gx + c0 * cw, gy + r0 * ch);
+    ctx.canvas.fill_rect(patch_x, patch_y, w - patch_x, h - patch_y, WHITE);
+    let base = h - 10 - 7;
+    let x0 = w - 24 - content;
+    ctx.text(Face::Regular, 26.0, x0 as f32, base, "Sleeping");
+    ctx.draw_status(&st, x0 + lw + 16, base);
+    patch_y
+}
+
 /// The generated ASCII-art cover over the whole screen with a title plate over it, as the sleep
 /// screen and the cover picker both show it. With `patch` a small "Sleeping" + battery patch sits in
 /// the bottom-right corner; without it the plate is kept above the picker's bar. The grid is
@@ -152,26 +176,9 @@ pub fn draw_cover_art(ctx: &mut Ctx, info: &SleepInfo, patch: bool) {
         ctx.text(Face::Regular, CELL_PX, x, gy + row * CELL_H + off, ch.encode_utf8(&mut buf));
     }
 
-    // Status patch, bottom-right: "Sleeping" then the battery on one line.
     let mut patch_y = h - PICKER_BAR_H;
     if patch {
-        let b = ctx.hw.battery();
-        let pct = b.percent.map_or("--".to_string(), |p| format!("{p}%"));
-        let st = Status { text: pct, charging: b.charging };
-        let sw = ctx.status_width(&st);
-        let lw = ctx.fonts.text_width(Face::Regular, 26.0, "Sleeping").ceil() as i32;
-        let content = lw + 16 + sw;
-        let (patch_w, patch_h) = (16 + content + 24, 10 + 32 + 10);
-        // Leftmost/topmost whole cell that still leaves room; the patch runs to the screen edges.
-        let c0 = (w - patch_w - gx).div_euclid(CELL_W);
-        let r0 = (h - patch_h - gy).div_euclid(CELL_H);
-        let (patch_x, py0) = (gx + c0 * CELL_W, gy + r0 * CELL_H);
-        patch_y = py0;
-        ctx.canvas.fill_rect(patch_x, patch_y, w - patch_x, h - patch_y, WHITE);
-        let base = h - 10 - 7;
-        let x0 = w - 24 - content;
-        ctx.text(Face::Regular, 26.0, x0 as f32, base, "Sleeping");
-        ctx.draw_status(&st, x0 + lw + 16, base);
+        patch_y = draw_status_patch(ctx, gx, gy, CELL_W, CELL_H);
     }
 
     // Title plate, whole cells.
@@ -225,10 +232,18 @@ fn draw_sleep_battery(ctx: &mut Ctx) {
 }
 
 /// Full-screen sleep screen: title and author centred, "Sleeping" under them, battery at the bottom.
-/// With a book open, the generated cover instead (`draw_cover_art`).
+/// With a book open, the generated cover instead (`draw_cover_art`). With no book open, one of the
+/// built-in pixel-art posters (`screensaver`), picked by the clock, with the same small status
+/// patch; if the poster cannot be drawn, the plain text screen below.
 fn draw_sleep_screen(ctx: &mut Ctx, info: Option<SleepInfo>) {
     if let Some(i) = info.as_ref() {
         return draw_cover_art(ctx, i, true);
+    }
+    let index = (ctx.hw.now_secs() % crate::screensaver::count() as u64) as usize;
+    if crate::screensaver::draw(&mut ctx.canvas, index) {
+        let (gx, gy) = crate::screensaver::origin(&ctx.canvas);
+        draw_status_patch(ctx, gx, gy, crate::screensaver::CELL, crate::screensaver::CELL);
+        return;
     }
     ctx.clear();
     let (w, h) = (ctx.w(), ctx.h());

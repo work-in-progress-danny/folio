@@ -45,7 +45,8 @@ Each screen implements `View` (`src/ui.rs`): `enter` draws the first frame,
 Views: `LibraryView`, `ReaderView`, `ContentsView`, `SettingsView`, the USB
 views (`PromptView`, `StatusView`, `TransferView`, `ConfirmView`, `FailView`), `WifiView`
 and a small `ErrorView` for a book that cannot be opened. The sleep screen is drawn by
-`src/power.rs`, not by a view.
+`src/power.rs`, not by a view. With no book open it shows one of ten pixel-art posters embedded
+from `assets/screensavers/` and drawn by `src/screensaver.rs`.
 
 `Ctx` is the shared context passed to every view: display, canvas, fonts,
 settings, reading state, hardware, and the library root.
