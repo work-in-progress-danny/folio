@@ -8,4 +8,4 @@ linker = "rust-lld"
 rustflags = ["-C", "target-cpu=cortex-a53"]
 
 [alias]
-host = "run --target aarch64-apple-darwin --"
+host = "run --features dev --target aarch64-apple-darwin --"

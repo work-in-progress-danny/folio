@@ -101,7 +101,9 @@ A book's own cover image is not shown.
    ```
 
    This builds the release binary and copies it, the launcher scripts, the
-   boot scripts, the fonts and the NickelMenu entry to the device.
+   boot scripts, the fonts and the NickelMenu entry to the device. The
+   default is a production build, which writes no log; `./deploy.sh --dev`
+   installs a development build that logs to `.adds/folio/folio.log`.
 3. Eject the Kobo.
 4. Open the NickelMenu menu on the Kobo and choose **Folio**.
 
@@ -128,7 +130,7 @@ Everything lives on the user partition (`/mnt/onboard` on the device, the
 | `.adds/folio/settings.tsv` | Settings |
 | `.adds/folio/state.tsv` | Reading position per book |
 | `.adds/folio/library.tsv` | Cache of book titles and authors |
-| `.adds/folio/folio.log`, `folio.old.log` | Log (rotated at 256 KiB) |
+| `.adds/folio/folio.log`, `folio.old.log` | Log (rotated at 256 KiB). A production build adds only the launcher's lines and a fatal start-up error, if any; a `--dev` build logs everything. |
 | `.adds/nm/folio` | NickelMenu entry |
 
 Books can be anywhere on the partition. Folders and files whose names start

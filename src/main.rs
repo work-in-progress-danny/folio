@@ -103,7 +103,9 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn fail(msg: String) -> ! {
-    log!("fatal: {msg}");
+    // Not `log!`: the one line a production build still writes, so a device that cannot
+    // start says why.
+    eprintln!("[{:>8}ms] fatal: {msg}", log::ms());
     std::process::exit(1)
 }
 
@@ -202,7 +204,7 @@ fn main() {
         // Dev aid: the Wi-Fi transfer web server alone, on loopback.
         serve_only(&args);
     }
-    log!("folio {} starting", env!("CARGO_PKG_VERSION"));
+    log!("folio {} starting (dev build)", env!("CARGO_PKG_VERSION"));
 
     let state_dir = args.state_dir.clone().unwrap_or_else(|| {
         std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_else(|| ".".into())

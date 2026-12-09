@@ -1,11 +1,18 @@
 #!/bin/sh
 # Build for the Kobo and copy onto the device over USB.
+#   deploy.sh        production build: no diagnostic logging
+#   deploy.sh --dev  development build: logs to .adds/folio/folio.log
 set -e
+case "${1:-}" in
+    --dev) FEATURES="--features dev"; KIND="development (logging)" ;;
+    "") FEATURES=""; KIND="production (no logging)" ;;
+    *) echo "usage: $0 [--dev]"; exit 2 ;;
+esac
 cd "$(dirname "$0")"
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 K=/Volumes/KOBOeReader
 [ -d "$K/.adds" ] || { echo "Kobo not mounted at $K"; exit 1; }
-cargo build --release
+cargo build --release $FEATURES
 export COPYFILE_DISABLE=1
 F="$K/.adds/folio"
 mkdir -p "$F"
@@ -31,4 +38,4 @@ find "$F/fonts" -name '._*' -delete
 rm -f "$F/ssh.sh" "$F/ssh.log" "$F/authorized_keys" "$K/.adds/koreader/settings/SSH/authorized_keys"
 rm -f "$F"/._* "$F"/boot/._* "$K/.adds/nm/._folio"
 sync
-echo "Deployed. Eject the Kobo; Folio restarts into the new build by itself. Eject the Kobo on the computer; do not tap Disconnect."
+echo "Deployed a $KIND build. Eject the Kobo; Folio restarts into the new build by itself. Eject the Kobo on the computer; do not tap Disconnect."

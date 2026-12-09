@@ -17,6 +17,11 @@ host implementation:
 | `Usb` (`src/usb.rs`) | `DeviceUsb`: sysfs and scripts | `FakeUsb` |
 | `Wifi` (`src/wifi.rs`) | `DeviceWifi`: scripts | `FakeWifi` |
 
+Diagnostic logging (`log!`, `src/log.rs`) exists only in a build with the `dev`
+feature (`deploy.sh --dev`; `cargo host` turns it on for host runs). The default
+production build compiles every `log!` out, arguments included, and writes only
+a fatal start-up error.
+
 `--png` or `--no-png` selects the host set. Otherwise the device set is used,
 which exists only on Linux.
 

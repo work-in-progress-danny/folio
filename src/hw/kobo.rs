@@ -36,12 +36,11 @@ pub struct KoboHw {
 
 impl KoboHw {
     pub fn new() -> KoboHw {
-        // One-off survey of the status light, to learn what drives it.
-        if let Ok(dir) = std::fs::read_dir("/sys/class/leds") {
-            for e in dir.flatten() {
-                let rd = |n: &str| std::fs::read_to_string(e.path().join(n)).map(|s| s.trim().to_string()).unwrap_or_default();
-                log!("hw: led {:?} brightness={} max={} trigger={}", e.file_name(), rd("brightness"), rd("max_brightness"), rd("trigger"));
-            }
+        // One-off survey of the status light, to learn what drives it (dev builds only).
+        let leds = if cfg!(feature = "dev") { std::fs::read_dir("/sys/class/leds").ok() } else { None };
+        for e in leds.into_iter().flatten().flatten() {
+            let rd = |n: &str| std::fs::read_to_string(e.path().join(n)).map(|s| s.trim().to_string()).unwrap_or_default();
+            log!("hw: led {:?} brightness={} max={} trigger={}", e.file_name(), rd("brightness"), rd("max_brightness"), rd("trigger"));
         }
         // Take charge of the status light: stop whatever boot left it doing, then let the
         // kernel show it steadily while charging or full and keep it off otherwise.

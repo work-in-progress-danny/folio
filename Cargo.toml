@@ -13,6 +13,11 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 libc = "0.2"
 memmap2 = "0.9"
 
+[features]
+# Development build: diagnostic logging to stderr (folio.log on the device). Off by default,
+# so a production build writes no log lines. `deploy.sh --dev` builds with it.
+dev = []
+
 [profile.release]
 # Speed over size: about 12% faster layout and drawing than "s" for ~0.2 MB more binary.
 opt-level = 3
