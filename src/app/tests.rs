@@ -228,7 +228,7 @@ fn long_press_off_the_text_acts_as_a_tap() {
 
 #[test]
 fn long_press_in_the_library_acts_as_a_tap() {
-    let hold = run("l0", &"hold:942,65", None);
+    let hold = run("l0", "hold:942,65", None);
     let tap = run("l1", "tap:942,65", None);
     assert_eq!(hold.last, tap.last);
     // The menu really opened (differs from the plain library).

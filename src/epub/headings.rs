@@ -140,8 +140,8 @@ pub fn promote(blocks: &mut [Block], classes: &[String], styles: &ClassMap, toc_
         == 1;
     let mut seen = 0;
     let mut promoted: Vec<usize> = Vec::new();
-    for i in 0..blocks.len() {
-        if blocks[i].kind == BlockKind::SceneBreak {
+    for (i, b) in blocks.iter().enumerate() {
+        if b.kind == BlockKind::SceneBreak {
             continue;
         }
         if seen == MAX_BLOCKS {
@@ -149,13 +149,13 @@ pub fn promote(blocks: &mut [Block], classes: &[String], styles: &ClassMap, toc_
         }
         seen += 1;
         // A book that already uses real headings up front is left alone.
-        if matches!(blocks[i].kind, BlockKind::Heading(_)) {
+        if matches!(b.kind, BlockKind::Heading(_)) {
             return;
         }
-        if blocks[i].kind != BlockKind::Para || promoted.len() == MAX_BLOCKS {
+        if b.kind != BlockKind::Para || promoted.len() == MAX_BLOCKS {
             continue;
         }
-        let text = block_text(&blocks[i]);
+        let text = block_text(b);
         if text.is_empty() || text.split_whitespace().count() > MAX_WORDS {
             continue;
         }

@@ -77,7 +77,7 @@ mod device {
 
     /// The last non-empty stdout line, if it is an IPv4 address.
     pub(super) fn parse_ip(stdout: &str) -> Result<String, String> {
-        let last = stdout.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("");
+        let last = stdout.lines().map(str::trim).rfind(|l| !l.is_empty()).unwrap_or("");
         last.parse::<Ipv4Addr>()
             .map(|a| a.to_string())
             .map_err(|_| format!("wifi-enable.sh did not report an IP address (got {last:?})"))

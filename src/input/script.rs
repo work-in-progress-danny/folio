@@ -36,7 +36,7 @@ impl ScriptInput {
         for tok in script.split(';').map(str::trim).filter(|t| !t.is_empty()) {
             if let Some(n) = tok.to_ascii_lowercase().strip_prefix("next:") {
                 let n: usize = n.trim().parse().map_err(|_| format!("bad next count {tok:?}"))?;
-                events.extend(std::iter::repeat(Item::Ev(Event::Tap { x: 800, y: 700 })).take(n));
+                events.extend(std::iter::repeat_n(Item::Ev(Event::Tap { x: 800, y: 700 }), n));
                 continue;
             }
             let ev = match tok.to_ascii_lowercase().as_str() {

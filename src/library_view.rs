@@ -83,7 +83,7 @@ impl LibraryView {
                 _ => rest.push(i),
             }
         }
-        recent.sort_by(|a, b| b.0.cmp(&a.0));
+        recent.sort_by_key(|r| std::cmp::Reverse(r.0));
         let recent: Vec<usize> = recent.into_iter().map(|r| r.1).collect();
         let split = recent.len().min(1 + RECENT_MAX);
         rest.extend_from_slice(&recent[split..]);
@@ -240,7 +240,7 @@ impl LibraryView {
         self.page = page;
         self.turns += 1;
         self.render(ctx);
-        ctx.present_all(if self.turns % FULL_EVERY == 0 { Refresh::Full } else { Refresh::Page });
+        ctx.present_all(if self.turns.is_multiple_of(FULL_EVERY) { Refresh::Full } else { Refresh::Page });
     }
 
     fn set_menu(&mut self, ctx: &mut Ctx, on: bool) {

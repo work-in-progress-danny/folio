@@ -94,7 +94,7 @@ impl Display for KoboDisplay {
         for y in r.y..r.y + r.h {
             let src = &canvas.data[(y * canvas.w + r.x) as usize..][..r.w as usize];
             let dst = &mut self.map[y as usize * self.stride + r.x as usize * 4..][..r.w as usize * 4];
-            for (px, &g) in dst.chunks_exact_mut(4).zip(src) {
+            for (px, &g) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
                 px.copy_from_slice(&[g, g, g, 0xFF]);
             }
         }

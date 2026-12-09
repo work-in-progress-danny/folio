@@ -252,7 +252,7 @@ fn layout_block(m: &dyn Measure, p: &Params, bi: usize, blocks: &[Block], out: &
                     block: bi,
                     word: l.first_word,
                     before: if i == 0 { before } else { 0 },
-                    after: after,
+                    after,
                     keep,
                 });
             }

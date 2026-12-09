@@ -353,7 +353,7 @@ impl ReaderView {
         }
         self.turns += 1;
         self.render(ctx);
-        ctx.present_all(if self.turns % FULL_EVERY == 0 { Refresh::Full } else { Refresh::Page });
+        ctx.present_all(if self.turns.is_multiple_of(FULL_EVERY) { Refresh::Full } else { Refresh::Page });
         self.save(ctx);
     }
 
@@ -365,7 +365,7 @@ impl ReaderView {
         let Some(page) = pages.get(self.page) else { return panel };
         page.lines
             .iter()
-            .map(|l| (TOP + l.y as i32, TOP + l.y as i32 + l.h as i32 + 2))
+            .map(|l| (TOP + l.y, TOP + l.y + l.h + 2))
             .find(|&(top, bottom)| top < panel && bottom > panel)
             .map_or(panel, |(_, bottom)| bottom)
     }

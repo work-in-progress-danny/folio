@@ -656,7 +656,7 @@ mod tests {
         assert!(map["b"].big && !map["b"].center);
         assert!(map["e"].big);
         for c in ["c", "d", "f", "g"] {
-            assert!(map.get(c).is_none(), "{c}");
+            assert!(!map.contains_key(c), "{c}");
         }
     }
 

@@ -43,12 +43,15 @@ pub(crate) fn draw_wrapped(ctx: &mut Ctx, px: f32, text: &str, mut y: i32, line_
     y
 }
 
+/// (x, y, w, h)
+type Rect4 = (i32, i32, i32, i32);
+
 /// Opened from the Library with no computer connected: says so and offers "Try anyway" /
 /// "Back". (A connected computer starts the transfer without asking.)
 pub struct PromptView;
 
 impl PromptView {
-    fn rects(&self, w: i32) -> ((i32, i32, i32, i32), (i32, i32, i32, i32)) {
+    fn rects(&self, w: i32) -> (Rect4, Rect4) {
         (btn_rect(w, 640), btn_rect(w, 640 + BTN_H + 50))
     }
 }

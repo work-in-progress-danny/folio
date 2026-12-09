@@ -347,6 +347,7 @@ impl Canvas {
 
     /// Draw `text` with its left edge at `x` and baseline at `baseline`.
     /// Returns the advance width.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_text(&mut self, fonts: &Fonts, face: Face, px: f32, x: f32, baseline: i32, text: &str, v: u8) -> f32 {
         let mut pen = x;
         for c in text.chars() {

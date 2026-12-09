@@ -138,6 +138,7 @@ impl Health {
 }
 
 impl<'a> App<'a> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         display: &'a mut dyn Display,
         input: &'a mut dyn Input,

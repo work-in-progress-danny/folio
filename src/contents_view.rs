@@ -86,7 +86,7 @@ impl ContentsView {
         self.page = page;
         self.turns += 1;
         self.render(ctx);
-        ctx.present_all(if self.turns % FULL_EVERY == 0 { Refresh::Full } else { Refresh::Page });
+        ctx.present_all(if self.turns.is_multiple_of(FULL_EVERY) { Refresh::Full } else { Refresh::Page });
     }
 
     fn next(&mut self, ctx: &mut Ctx) {

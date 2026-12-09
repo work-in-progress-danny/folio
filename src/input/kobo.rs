@@ -270,7 +270,7 @@ impl Input for KoboInput {
         // Only read what poll() reported ready: the devices are opened blocking.
         if fds[0].revents & libc::POLLIN != 0 {
             if let Ok(n) = self.power.read(&mut buf) {
-                for ev in buf[..n - n % 16].chunks_exact(16) {
+                for ev in buf[..n - n % 16].as_chunks::<16>().0 {
                     self.log_raw("power", ev);
                     let ty = u16::from_ne_bytes([ev[8], ev[9]]);
                     let code = u16::from_ne_bytes([ev[10], ev[11]]);
@@ -291,7 +291,7 @@ impl Input for KoboInput {
             let res = self.cover.as_mut().map(|f| f.read(&mut buf));
             match res {
                 Some(Ok(n)) => {
-                    for ev in buf[..n - n % 16].chunks_exact(16) {
+                    for ev in buf[..n - n % 16].as_chunks::<16>().0 {
                         self.log_raw("cover", ev);
                         let ty = u16::from_ne_bytes([ev[8], ev[9]]);
                         let code = u16::from_ne_bytes([ev[10], ev[11]]);
@@ -356,7 +356,7 @@ impl Input for KoboInput {
             if fds[0].revents & libc::POLLIN != 0 {
                 match self.touch.read(&mut buf) {
                     Ok(n) if n >= 16 => {
-                        for ev in buf[..n - n % 16].chunks_exact(16) {
+                        for ev in buf[..n - n % 16].as_chunks::<16>().0 {
                             self.log_raw("touch", ev);
                             let ty = u16::from_ne_bytes([ev[8], ev[9]]);
                             let code = u16::from_ne_bytes([ev[10], ev[11]]);
@@ -374,7 +374,7 @@ impl Input for KoboInput {
             if fds[1].revents & libc::POLLIN != 0 {
                 match self.power.read(&mut buf) {
                     Ok(n) if n >= 16 => {
-                        for ev in buf[..n - n % 16].chunks_exact(16) {
+                        for ev in buf[..n - n % 16].as_chunks::<16>().0 {
                             self.log_raw("power", ev);
                             let ty = u16::from_ne_bytes([ev[8], ev[9]]);
                             let code = u16::from_ne_bytes([ev[10], ev[11]]);
@@ -397,7 +397,7 @@ impl Input for KoboInput {
                 let res = self.cover.as_mut().map(|f| f.read(&mut buf));
                 match res {
                     Some(Ok(n)) if n >= 16 => {
-                        for ev in buf[..n - n % 16].chunks_exact(16) {
+                        for ev in buf[..n - n % 16].as_chunks::<16>().0 {
                             self.log_raw("cover", ev);
                             let ty = u16::from_ne_bytes([ev[8], ev[9]]);
                             let code = u16::from_ne_bytes([ev[10], ev[11]]);
@@ -468,7 +468,7 @@ pub fn finger_down_within(ms: u64) -> bool {
             Ok(n) => n,
             Err(_) => return false,
         };
-        for ev in buf[..n - n % 16].chunks_exact(16) {
+        for ev in buf[..n - n % 16].as_chunks::<16>().0 {
             let ty = u16::from_ne_bytes([ev[8], ev[9]]);
             let code = u16::from_ne_bytes([ev[10], ev[11]]);
             let value = i32::from_ne_bytes([ev[12], ev[13], ev[14], ev[15]]);

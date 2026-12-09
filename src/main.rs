@@ -105,8 +105,11 @@ fn fail(msg: String) -> ! {
     std::process::exit(1)
 }
 
+/// The device display and touch input.
+type Backends = (Box<dyn Display>, Box<dyn Input>);
+
 #[cfg(target_os = "linux")]
-fn device_backends() -> Result<(Box<dyn Display>, Box<dyn Input>), String> {
+fn device_backends() -> Result<Backends, String> {
     let d = display::kobo::KoboDisplay::open()?;
     let size = d.size();
     let i = input::kobo::KoboInput::open(size)?;
@@ -114,7 +117,7 @@ fn device_backends() -> Result<(Box<dyn Display>, Box<dyn Input>), String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn device_backends() -> Result<(Box<dyn Display>, Box<dyn Input>), String> {
+fn device_backends() -> Result<Backends, String> {
     Err("no device backend on this OS; use --png <dir> (or --no-png) --script <events>".into())
 }
 
@@ -162,19 +165,6 @@ const BOOT_HOLD_WINDOW_MS: u64 = 1500;
 /// Host stand-in for the touch wait: a script whose first token is `hold` simulates a held finger.
 fn script_holds(script: Option<&str>) -> bool {
     script.and_then(|s| s.split(';').next()).is_some_and(|t| t.trim().eq_ignore_ascii_case("hold"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::script_holds;
-
-    #[test]
-    fn hold_is_first_token_only() {
-        assert!(script_holds(Some("hold")));
-        assert!(script_holds(Some(" HOLD ;tick")));
-        assert!(!script_holds(Some("tick;hold")));
-        assert!(!script_holds(None));
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -280,4 +270,17 @@ fn main() {
     let code = app.run(book);
     log!("exiting with {code}");
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::script_holds;
+
+    #[test]
+    fn hold_is_first_token_only() {
+        assert!(script_holds(Some("hold")));
+        assert!(script_holds(Some(" HOLD ;tick")));
+        assert!(!script_holds(Some("tick;hold")));
+        assert!(!script_holds(None));
+    }
 }

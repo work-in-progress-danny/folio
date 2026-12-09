@@ -1150,7 +1150,7 @@ mod tests {
             assert_eq!(r.code, 403, "{host}");
         }
         assert_eq!(raw(srv.addr, b"GET / HTTP/1.1\r\n\r\n").code, 403);
-        let r = raw(srv.addr, format!("PUT /api/books/a.epub HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 2\r\n\r\nPK").as_bytes());
+        let r = raw(srv.addr, "PUT /api/books/a.epub HTTP/1.1\r\nHost: evil.example\r\nContent-Length: 2\r\n\r\nPK".to_string().as_bytes());
         assert_eq!(r.code, 403);
         assert!(tree(&d.join("root")).is_empty());
         assert_eq!(raw(srv.addr, b"GET / HTTP/1.1\r\nHost: localhost:8080\r\n\r\n").code, 200);
@@ -1163,7 +1163,7 @@ mod tests {
         let d = scratch("hdr");
         let mut srv = start(&d);
         let mut req = format!("GET / HTTP/1.1\r\nHost: {}\r\nX-Pad: ", srv.addr).into_bytes();
-        req.extend(std::iter::repeat(b'a').take(20_000));
+        req.extend(std::iter::repeat_n(b'a', 20_000));
         req.extend_from_slice(b"\r\n\r\n");
         assert_eq!(raw(srv.addr, &req).code, 431);
         // Still serving afterwards.

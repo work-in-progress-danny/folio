@@ -3,7 +3,7 @@
 //! max and comparisons), so host and device agree in practice.
 
 const TAU: f32 = 6.2831855;
-const PI: f32 = 3.1415927;
+use std::f32::consts::PI;
 /// Width of the virtual canvas the style constants are written for: x runs 0..60 across the picture,
 /// y the same units downwards (so shapes are round whatever the cell aspect).
 const VW: f32 = 60.0;
@@ -229,7 +229,7 @@ fn pick(seed: u64) -> (Style, Vec<u8>, Plate, Rng) {
 
 fn ramp_char(ramp: &[u8], t: f32) -> u8 {
     let n = ramp.len();
-    let i = (t.max(0.0).min(0.999) * n as f32) as usize;
+    let i = (t.clamp(0.0, 0.999) * n as f32) as usize;
     ramp.get(i).copied().unwrap_or(b' ')
 }
 
