@@ -345,6 +345,75 @@ impl Canvas {
         self.fill_rect(x + w - thick, y, thick, h, v);
     }
 
+    /// Blend `v` into pixel (x, y) with coverage `a` (0..=255), as `draw_text` does.
+    pub fn blend(&mut self, x: i32, y: i32, v: u8, a: i32) {
+        if a == 0 || x < 0 || y < 0 || x >= self.w as i32 || y >= self.h as i32 {
+            return;
+        }
+        let d = &mut self.data[(y as u32 * self.w + x as u32) as usize];
+        let dv = *d as i32;
+        *d = (dv + (v as i32 - dv) * a / 255) as u8;
+    }
+
+    /// Anti-aliased corner square of a rounded rectangle: the `r` x `r` pixels at (sx, sy), whose
+    /// corner circle has its centre at (cx, cy). Covered = inside the circle of radius `r` and,
+    /// when `inner` is given, outside the circle of that radius (4x4 supersampling).
+    #[allow(clippy::too_many_arguments)]
+    fn corner(&mut self, sx: i32, sy: i32, r: i32, cx: f32, cy: f32, inner: Option<f32>, v: u8) {
+        let (ro, ri) = (r as f32, inner.unwrap_or(-1.0));
+        for py in sy..sy + r {
+            for px in sx..sx + r {
+                let mut n = 0;
+                for j in 0..4 {
+                    for i in 0..4 {
+                        let (dx, dy) = (px as f32 + (i as f32 + 0.5) / 4.0 - cx, py as f32 + (j as f32 + 0.5) / 4.0 - cy);
+                        let d2 = dx * dx + dy * dy;
+                        if d2 <= ro * ro && (inner.is_none() || d2 > ri * ri) {
+                            n += 1;
+                        }
+                    }
+                }
+                self.blend(px, py, v, n * 255 / 16);
+            }
+        }
+    }
+
+    /// Rounded rectangle outline: straight edges are plain rectangles, the four corners are
+    /// anti-aliased (inner radius = `r - thick`, at least 0).
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect_outline(&mut self, x: i32, y: i32, w: i32, h: i32, thick: i32, r: i32, v: u8) {
+        let r = r.min(w / 2).min(h / 2).max(0);
+        if r == 0 {
+            return self.rect_outline(x, y, w, h, thick, v);
+        }
+        let ri = (r - thick).max(0) as f32;
+        self.fill_rect(x + r, y, w - 2 * r, thick, v);
+        self.fill_rect(x + r, y + h - thick, w - 2 * r, thick, v);
+        self.fill_rect(x, y + r, thick, h - 2 * r, v);
+        self.fill_rect(x + w - thick, y + r, thick, h - 2 * r, v);
+        let rf = r as f32;
+        self.corner(x, y, r, x as f32 + rf, y as f32 + rf, Some(ri), v);
+        self.corner(x + w - r, y, r, (x + w) as f32 - rf, y as f32 + rf, Some(ri), v);
+        self.corner(x, y + h - r, r, x as f32 + rf, (y + h) as f32 - rf, Some(ri), v);
+        self.corner(x + w - r, y + h - r, r, (x + w) as f32 - rf, (y + h) as f32 - rf, Some(ri), v);
+    }
+
+    /// Filled rounded rectangle with anti-aliased corners.
+    pub fn round_rect_fill(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, v: u8) {
+        let r = r.min(w / 2).min(h / 2).max(0);
+        self.fill_rect(x + r, y, w - 2 * r, h, v);
+        self.fill_rect(x, y + r, r, h - 2 * r, v);
+        self.fill_rect(x + w - r, y + r, r, h - 2 * r, v);
+        if r == 0 {
+            return;
+        }
+        let rf = r as f32;
+        self.corner(x, y, r, x as f32 + rf, y as f32 + rf, None, v);
+        self.corner(x + w - r, y, r, (x + w) as f32 - rf, y as f32 + rf, None, v);
+        self.corner(x, y + h - r, r, x as f32 + rf, (y + h) as f32 - rf, None, v);
+        self.corner(x + w - r, y + h - r, r, (x + w) as f32 - rf, (y + h) as f32 - rf, None, v);
+    }
+
     /// Draw `text` with its left edge at `x` and baseline at `baseline`.
     /// Returns the advance width.
     #[allow(clippy::too_many_arguments)]
@@ -369,9 +438,7 @@ impl Canvas {
                     if a == 0 {
                         continue;
                     }
-                    let d = &mut self.data[(yy as u32 * self.w + xx as u32) as usize];
-                    let dv = *d as i32;
-                    *d = (dv + (v as i32 - dv) * a / 255) as u8;
+                    self.blend(xx, yy, v, a);
                 }
             }
             pen += fonts.advance(face, px, c);

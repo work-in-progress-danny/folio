@@ -34,13 +34,14 @@ const ICON: i32 = 28;
 /// Drawn minus / plus sign: width and stroke.
 const SIGN_W: i32 = 24;
 const SIGN_STROKE: i32 = 4;
-const LEVEL_CELLS: i32 = 10;
-const LEVEL_W: i32 = 18;
-const LEVEL_H: i32 = 36;
-const LEVEL_GAP: i32 = 8;
-/// Width of a level bar.
-pub const LEVEL_BAR_W: i32 = LEVEL_CELLS * LEVEL_W + (LEVEL_CELLS - 1) * LEVEL_GAP;
-pub const LEVEL_BAR_H: i32 = LEVEL_H;
+/// Corner radius of boxes, cards, checkboxes and plates.
+pub const RADIUS: i32 = 6;
+/// Height of the rising level bar's box, and the gap between its bars.
+pub const LEVEL_BAR_H: i32 = 60;
+const LEVEL_GAP: i32 = 6;
+const LEVEL_BARS: i32 = 20;
+/// Edge of a square icon key (backlight, light and warmth controls).
+pub const KEY: i32 = 72;
 /// Hit boxes of the - / + controls.
 pub const CTRL_W: i32 = 130;
 pub const CTRL_H: i32 = 84;
@@ -133,7 +134,7 @@ impl Ctx<'_> {
         let bh = self.box_h();
         let bx = if flush_right { x + w - bw } else { x + (w - bw) / 2 };
         let by = y + (h - bh) / 2;
-        self.canvas.rect_outline(bx, by, bw, bh, BOX_LINE, BLACK);
+        self.canvas.round_rect_outline(bx, by, bw, bh, BOX_LINE, RADIUS, BLACK);
         (bx, by, bw, bh)
     }
 
@@ -209,16 +210,47 @@ impl Ctx<'_> {
         }
     }
 
-    /// 10-cell level bar (filled cells solid, empty cells outlined); `level` is 0..=10.
-    pub fn level_bar(&mut self, x: i32, y: i32, level: u32) {
-        for i in 0..LEVEL_CELLS {
-            let cx = x + i * (LEVEL_W + LEVEL_GAP);
+    /// Rising level bar: 20 bars in a box `w` wide and `LEVEL_BAR_H` tall, bottom-aligned, the
+    /// first `level` (0..=20) filled. Unlit (backlight off), the filled bars keep their outline and
+    /// get the dot pattern of `progress_bar` instead of solid black.
+    pub fn level_bar(&mut self, x: i32, y: i32, w: i32, level: u32, lit: bool) {
+        let bottom = y + LEVEL_BAR_H;
+        for i in 0..LEVEL_BARS {
+            let h = 14 + (i as f32 * 46.0 / 19.0).round() as i32;
+            let x0 = x + i * (w + LEVEL_GAP) / LEVEL_BARS;
+            let x1 = x + (i + 1) * (w + LEVEL_GAP) / LEVEL_BARS - LEVEL_GAP;
+            let (bw, by) = (x1 - x0, bottom - h);
+            if (i as u32) < level && lit {
+                self.canvas.round_rect_fill(x0, by, bw, h, 3, BLACK);
+                continue;
+            }
+            self.canvas.round_rect_outline(x0, by, bw, h, 3, 3, BLACK);
             if (i as u32) < level {
-                self.canvas.fill_rect(cx, y, LEVEL_W, LEVEL_H, BLACK);
-            } else {
-                self.canvas.rect_outline(cx, y, LEVEL_W, LEVEL_H, 3, BLACK);
+                // Dots on a 12px grid shared by all bars, clipped to the inside of the outline.
+                let (ix0, iy0, ix1, iy1) = (x0 + 3, by + 3, x1 - 3, bottom - 3);
+                let mut gy = bottom - 6;
+                while gy > iy0 - 4 {
+                    let mut gx = x + 4;
+                    while gx < ix1 {
+                        self.canvas.fill_rect(gx.max(ix0), gy.max(iy0), (gx + 4).min(ix1) - gx.max(ix0), (gy + 4).min(iy1) - gy.max(iy0), BLACK);
+                        gx += 12;
+                    }
+                    gy -= 12;
+                }
             }
         }
+    }
+
+    /// 72px key with an outline and a drawn icon; `filled` = black with a white icon.
+    pub fn icon_key(&mut self, x: i32, y: i32, glyph: crate::icons::Glyph, filled: bool) {
+        self.canvas.fill_rect(x, y, KEY, KEY, WHITE);
+        if filled {
+            self.canvas.round_rect_fill(x, y, KEY, KEY, RADIUS, BLACK);
+        } else {
+            self.canvas.round_rect_outline(x, y, KEY, KEY, BOX_LINE, RADIUS, BLACK);
+        }
+        let s = glyph.size();
+        crate::icons::draw(&mut self.canvas, glyph, x + (KEY - s) / 2, y + (KEY - s) / 2, if filled { WHITE } else { BLACK });
     }
 
     /// Progress strip: the done part solid black, the rest a regular pattern of small dots.
@@ -312,6 +344,11 @@ impl Ctx<'_> {
         let r = Rect { x: (x - S / 2).max(0) as u32, y: (y - S / 2).max(0) as u32, w: S as u32, h: S as u32 };
         self.present(r, Refresh::Fast);
     }
+}
+
+/// Bar level (0..=20) for a light or warmth value 0..=100.
+pub fn level_for(value: u32) -> u32 {
+    ((value + 2) / 5).min(20)
 }
 
 pub fn hit((x, y, w, h): (i32, i32, i32, i32), px: i32, py: i32) -> bool {

@@ -141,7 +141,7 @@ with a dot are skipped.
 | Swipe right or down, or tap the left half of the footer | Previous page |
 | Tap the menu icon, top right | Open the menu |
 
-The menu has the frontlight controls and up to three buttons: **Aa Text**,
+The menu has the frontlight controls (a backlight on/off key, then light and, where the hardware has it, warmth) and up to three buttons: **Aa Text**,
 **USB** and **Wi-Fi** (only when the Wi-Fi scripts are installed). There is no
 button to leave Folio. To get back to Kobo's software, create an empty file
 `.adds/folio/boot-stock` on the Kobo's storage over USB and restart. To power
@@ -157,9 +157,13 @@ by itself after a long sleep.
 | Tap the top strip of the screen | Open the menu |
 | Tap below the open menu, or swipe up or down | Close the menu |
 
-The menu shows the book title, the current chapter, page and percentage, the
-frontlight controls, and **‹ Library**, **Contents**, **Aa Text** and
-**Cover** (choose the sleep-screen art for this book).
+The menu has two panels with the page between them. The top one shows
+**‹ Library**, **Contents**, **Aa Text** and **Cover** (choose the
+sleep-screen art for this book), the book title, the current chapter, page and
+percentage. The bottom one has the frontlight controls: a key that switches the
+backlight on or off (the light and warmth levels are kept), and bars for light
+and, where the hardware has it, warmth. Tapping the page between the panels
+closes the menu.
 
 ### Text settings
 

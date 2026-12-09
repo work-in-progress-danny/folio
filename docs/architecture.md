@@ -218,8 +218,26 @@ code 43 and the launcher starts the new build.
 `menu::library_buttons(wifi)` is the one list behind both drawing and taps:
 Aa Text, USB, Wi-Fi (only if `Wifi::available()`, i.e. `wifi-enable.sh` sits
 next to the binary). `Layout::buttons` and the tap mapping in `LibraryView`
-derive from it, so the row can be two or three buttons wide. The reader menu
-is a fixed row of four. Neither menu has a button to exit or power off.
+derive from it, so the row can be two or three buttons wide. Neither menu has
+a button to exit or power off.
+
+The reader menu is two panels: a top navigation panel (the four buttons, then
+title, status, chapter line and a heavy rule) and a bottom light panel flush
+with the screen bottom. The page text stays visible between them; a tap there
+closes the menu. The library menu is one top panel that carries the same light
+rows. `menu::LightRows` is the one geometry of those rows (backlight key and
+On/Off text, light, warmth when the hardware has it) behind drawing and hit
+testing in both places; `menu::Layout` is the top panel and `menu::LightPanel`
+the bottom one. Each control's hit box is the full row height, 130 px wide at
+its key's edge.
+
+The `backlight` setting (`settings.tsv`, `1` or `0`) switches the frontlight
+without losing the light and warmth values: the hardware gets
+`Settings::effective_light()`, which is 0 with the backlight off. Stepping the
+light with it off switches it on. The rising level bars (`Ctx::level_bar`) are
+solid when the backlight is on and dotted when it is off. The key icons are
+vector shapes rasterised with 4x4 supersampling (`src/icons.rs`); corners use
+`Canvas::round_rect_outline` and `round_rect_fill` with `ui::RADIUS` (6 px).
 
 ## Wi-Fi transfer
 

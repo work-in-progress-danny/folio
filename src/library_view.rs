@@ -140,7 +140,7 @@ impl LibraryView {
         let y = y + 10;
         let x = MARGIN + CARD_PAD;
         let inner = (w - 2 * MARGIN - 2 * CARD_PAD) as f32;
-        ctx.canvas.rect_outline(MARGIN, y, w - 2 * MARGIN, CARD_BOX_H, 3, BLACK);
+        ctx.canvas.round_rect_outline(MARGIN, y, w - 2 * MARGIN, CARD_BOX_H, 3, RADIUS, BLACK);
         ctx.text(Face::Regular, 28.0, x as f32, y + 56, "CONTINUE READING");
         let title = ctx.truncate(Face::Bold, 44.0, &e.display_title(), inner);
         ctx.text(Face::Bold, 44.0, x as f32, y + 138, &title);
@@ -308,6 +308,10 @@ impl View for LibraryView {
                     let lay = menu::Layout::new(ctx, Kind::Library);
                     let buttons = menu::library_buttons(ctx.wifi_available);
                     return match menu::hit_test(&lay, ctx.w(), x, y) {
+                        Hit::Power => {
+                            menu::toggle_backlight(ctx, Kind::Library);
+                            Action::None
+                        }
                         Hit::LightDown => self.adjust(ctx, false, false),
                         Hit::LightUp => self.adjust(ctx, false, true),
                         Hit::WarmDown => self.adjust(ctx, true, false),

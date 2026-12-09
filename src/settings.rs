@@ -32,6 +32,8 @@ pub struct Settings {
     pub light: u32,
     /// Frontlight warmth 0-100.
     pub warmth: u32,
+    /// Frontlight switched on (the light and warmth values are kept while it is off).
+    pub backlight: bool,
     /// Minutes without touch before sleeping; 0 = never.
     pub auto_sleep_min: u32,
     /// Minutes asleep before the device powers off; 0 = never. No UI.
@@ -60,6 +62,7 @@ impl Settings {
             line_x100: LH_DEFAULT,
             light: LIGHT_DEFAULT,
             warmth: WARMTH_DEFAULT,
+            backlight: true,
             auto_sleep_min: AUTO_SLEEP_DEFAULT,
             power_off_min: POWER_OFF_DEFAULT,
             footer_clock: false,
@@ -105,6 +108,11 @@ impl Settings {
                         self.warmth = snap(n, 0, 100, LIGHT_STEP);
                     }
                 }
+                "backlight" => match v.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "on" | "yes" => self.backlight = true,
+                    "0" | "false" | "off" | "no" => self.backlight = false,
+                    _ => {}
+                },
                 "auto_sleep_min" => {
                     if let Ok(n) = v.parse::<u32>() {
                         self.auto_sleep_min = nearest_choice(n);
@@ -144,6 +152,15 @@ impl Settings {
         self.line_x100 = v.clamp(LH_MIN, LH_MAX);
     }
 
+    /// Brightness to send to the hardware: `light`, or 0 with the backlight off.
+    pub fn effective_light(&self) -> u32 {
+        if self.backlight {
+            self.light
+        } else {
+            0
+        }
+    }
+
     pub fn change_light(&mut self, up: bool) {
         let v = if up { self.light + LIGHT_STEP } else { self.light.saturating_sub(LIGHT_STEP) };
         self.light = v.min(100);
@@ -172,8 +189,8 @@ impl Settings {
     fn to_text(&self) -> String {
         let mut t = format!("font\t{}\nsize\t{}\nline_height\t{:.2}\n", self.font, self.size, self.line_ratio());
         t.push_str(&format!(
-            "light\t{}\nwarmth\t{}\nauto_sleep_min\t{}\nfooter_clock\t{}\n",
-            self.light, self.warmth, self.auto_sleep_min, self.footer_clock as u8
+            "light\t{}\nwarmth\t{}\nbacklight\t{}\nauto_sleep_min\t{}\nfooter_clock\t{}\n",
+            self.light, self.warmth, self.backlight as u8, self.auto_sleep_min, self.footer_clock as u8
         ));
         t.push_str(&format!("power_off_min\t{}\n", self.power_off_min));
         for (k, v) in &self.extra {
@@ -274,6 +291,35 @@ mod tests {
         assert_eq!((s.light, s.warmth, s.auto_sleep_min, s.footer_clock), (45, 100, 15, true));
         let s = parse("light\tx\nauto_sleep_min\t-3\nfooter_clock\tmaybe\n");
         assert_eq!((s.light, s.auto_sleep_min, s.footer_clock), (20, 5, false));
+    }
+
+    #[test]
+    fn backlight_parse_and_effective_light() {
+        let s = parse("");
+        assert!(s.backlight);
+        assert_eq!(s.effective_light(), 20);
+        for (v, want) in [("1", true), ("true", true), ("on", true), ("YES", true), ("0", false), ("false", false), ("off", false), ("no", false)] {
+            assert_eq!(parse(&format!("backlight\t{v}\n")).backlight, want, "{v}");
+        }
+        assert!(parse("backlight\tmaybe\n").backlight, "bad value keeps the default");
+        let s = parse("light\t60\nbacklight\t0\n");
+        assert_eq!((s.light, s.effective_light()), (60, 0));
+    }
+
+    #[test]
+    fn backlight_round_trip() {
+        let dir = std::env::temp_dir().join(format!("folio-settings-backlight-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut s = Settings::defaults(&dir);
+        s.light = 35;
+        s.backlight = false;
+        s.save();
+        let text = std::fs::read_to_string(dir.join("settings.tsv")).unwrap();
+        assert!(text.contains("backlight\t0\n") && text.contains("light\t35\n"));
+        let back = Settings::load(&dir);
+        assert_eq!(back, s);
+        assert_eq!(back.effective_light(), 0);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

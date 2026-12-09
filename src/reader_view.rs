@@ -340,9 +340,12 @@ impl ReaderView {
         let st = ctx.status();
         menu::draw(ctx, Kind::Reader, &title, &detail, &right, &st);
         let panel = menu::Layout::new(ctx, Kind::Reader).h;
-        let cover = self.menu_cover_h(ctx);
+        let (cover, bottom_from) = self.menu_cover(ctx);
         let w = ctx.w();
         ctx.canvas.fill_rect(0, panel, w, cover - panel, WHITE);
+        let bottom = menu::LightPanel::new(ctx);
+        ctx.canvas.fill_rect(0, bottom_from, w, bottom.y - bottom_from, WHITE);
+        bottom.draw(ctx);
         self.shown_status = Some(st);
     }
 
@@ -357,24 +360,29 @@ impl ReaderView {
         self.save(ctx);
     }
 
-    /// Height of the area the open menu covers: the panel, extended down to the bottom of a
-    /// page text line that the panel's bottom edge would otherwise cut in half.
-    fn menu_cover_h(&mut self, ctx: &Ctx) -> i32 {
-        let panel = menu::Layout::new(ctx, Kind::Reader).h;
+    /// What the open menu covers of the page: the top panel extended down to the bottom of a page
+    /// text line that its bottom edge would otherwise cut in half (returns that height), and the
+    /// bottom panel extended up to the top of a line that its top edge would cut (returns that y).
+    fn menu_cover(&mut self, ctx: &Ctx) -> (i32, i32) {
+        let top = menu::Layout::new(ctx, Kind::Reader).h;
+        let bottom = menu::LightPanel::new(ctx).y;
         let pages = self.pages(ctx, self.ch);
-        let Some(page) = pages.get(self.page) else { return panel };
-        page.lines
-            .iter()
-            .map(|l| (TOP + l.y, TOP + l.y + l.h + 2))
-            .find(|&(top, bottom)| top < panel && bottom > panel)
-            .map_or(panel, |(_, bottom)| bottom)
+        let Some(page) = pages.get(self.page) else { return (top, bottom) };
+        let lines = || page.lines.iter().map(|l| (TOP + l.y - 2, TOP + l.y + l.h + 2));
+        let top_h = lines().find(|&(a, b)| a < top && b > top).map_or(top, |(_, b)| b);
+        let bottom_y = lines().find(|&(a, b)| a < bottom && b > bottom).map_or(bottom, |(a, _)| a);
+        (top_h, bottom_y)
     }
 
+    /// Open or close the menu on the same page: only the areas the panels cover change, so only
+    /// those are refreshed (a whole-screen refresh is slower on the panel).
     fn set_overlay(&mut self, ctx: &mut Ctx, on: bool) {
         self.overlay = on;
         self.render(ctx);
-        let h = self.menu_cover_h(ctx);
-        ctx.present(Rect { x: 0, y: 0, w: ctx.canvas.w, h: h as u32 }, Refresh::Page);
+        let (top, bottom) = self.menu_cover(ctx);
+        let (w, h) = (ctx.w() as u32, ctx.h());
+        ctx.present(Rect { x: 0, y: 0, w, h: top as u32 }, Refresh::Page);
+        ctx.present(Rect { x: 0, y: bottom as u32, w, h: (h - bottom) as u32 }, Refresh::Page);
     }
 
     /// A tap: open or close the menu, press a menu button, or turn the page.
@@ -384,7 +392,9 @@ impl ReaderView {
         }
         if self.overlay {
             let lay = menu::Layout::new(ctx, Kind::Reader);
-            match menu::hit_test(&lay, ctx.w(), x, y) {
+            let panel = menu::LightPanel::new(ctx);
+            match menu::reader_hit_test(&lay, &panel, ctx.w(), x, y) {
+                Hit::Power => menu::toggle_backlight(ctx, Kind::Reader),
                 Hit::LightDown => menu::adjust(ctx, Kind::Reader, false, false),
                 Hit::LightUp => menu::adjust(ctx, Kind::Reader, false, true),
                 Hit::WarmDown => menu::adjust(ctx, Kind::Reader, true, false),
@@ -430,7 +440,8 @@ impl View for ReaderView {
                 did = true;
             }
         }
-        if ctx.settings.footer_clock {
+        // The open menu's bottom panel covers the footer clock; render redraws it on close.
+        if ctx.settings.footer_clock && !self.overlay {
             let c = ctx.clock_text();
             if self.shown_clock.as_deref() != Some(c.as_str()) {
                 let a = Self::clock_area(ctx);

@@ -12,6 +12,7 @@ mod doc;
 mod epub;
 mod gfx;
 mod hw;
+mod icons;
 mod input;
 mod library;
 mod library_view;
@@ -266,6 +267,8 @@ fn main() {
         device_wifi(&exe_dir)
     };
     let mut hw: Box<dyn Hw> = if args.png.is_some() || args.no_png { Box::new(hw::fake::FakeHw::from_env()) } else { device_hw(state_dir.join("fast-suspend").exists()) };
+    // Rasterise the menu icons off the main thread, so the first menu opens without the wait.
+    std::thread::spawn(icons::warm_up);
     let mut app = app::App::new(display.as_mut(), input.as_mut(), fonts, args.root, state_dir, usb, wifi, hw.as_mut());
     let code = app.run(book);
     log!("exiting with {code}");

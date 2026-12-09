@@ -198,7 +198,7 @@ pub fn draw_cover_art(ctx: &mut Ctx, info: &SleepInfo, patch: bool) {
     let r = ((mid - ph / 2 - gy + CELL_H / 2).div_euclid(CELL_H)).min(rmax).max(rmin);
     let py = gy + r * CELL_H;
     ctx.canvas.fill_rect(px, py, pw, ph, WHITE);
-    ctx.canvas.rect_outline(px, py, pw, ph, 2, BLACK);
+    ctx.canvas.round_rect_outline(px, py, pw, ph, 2, RADIUS, BLACK);
     let mut top = py + vpad + (ph - nat) / 2;
     for l in &tl {
         let base = top + ctx.fonts.ascent(Face::Bold, 46.0) as i32;
@@ -480,7 +480,7 @@ pub fn sleep(
     // Drop whatever queued up while asleep and the waking press itself.
     input.discard_for(IGNORE_MS);
     view.redraw(ctx);
-    ctx.hw.set_brightness(ctx.settings.light);
+    ctx.hw.set_brightness(ctx.settings.effective_light());
     SleepEnd::Woke
 }
 

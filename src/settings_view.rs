@@ -107,7 +107,7 @@ impl SettingsView {
             ctx.text(face, 30.0, MARGIN as f32, y + 106, &t);
             let bx = w - MARGIN - BOX;
             let by = y + (ROW_H - BOX) / 2;
-            ctx.canvas.rect_outline(bx, by, BOX, BOX, 4, BLACK);
+            ctx.canvas.round_rect_outline(bx, by, BOX, BOX, 4, RADIUS, BLACK);
             if name == self.selected {
                 ctx.canvas.fill_rect(bx + 12, by + 12, BOX - 24, BOX - 24, BLACK);
             }

@@ -155,7 +155,7 @@ impl<'a> App<'a> {
         let covers = crate::covers::Covers::load(&state_dir);
         let marks = crate::marks::Marks::load(&state_dir);
         let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, marks, settings, root, state_dir, hw, wifi_available: wifi.available() };
-        ctx.hw.set_brightness(ctx.settings.light);
+        ctx.hw.set_brightness(ctx.settings.effective_light());
         if ctx.hw.has_warmth() {
             ctx.hw.set_warmth(ctx.settings.warmth);
         }
