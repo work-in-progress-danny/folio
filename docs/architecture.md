@@ -64,9 +64,14 @@ refresh)` sends one rectangle with one of three refresh kinds:
 
 | `Refresh` | Kobo waveform | Used for |
 | --- | --- | --- |
-| `Full` | GC16, full update, waits for completion | Entering a view, waking, every 8th page turn |
-| `Page` | AUTO, partial | Page turns, menu, status and settings updates |
+| `Full` | GC16, full update, waits for completion | The first screen at launch, waking, every 8th page turn, sleep and power-off screens |
+| `Page` | AUTO, partial | Opening and closing views (books, library, contents, settings, cover, USB, Wi-Fi), page turns, menu, status and settings updates |
 | `Fast` | DU, partial | A debug tap marker only |
+
+Views present a new screen with `Ctx::present_screen`, a partial update. It is a
+full refresh only when `Ctx::flash_next` is set: for the first screen at launch
+and for the redraw after waking, which replace Kobo's screen or the dark sleep
+poster. Ghosting is only cleaned up while reading, by the full page turns.
 
 `KoboDisplay` maps `/dev/fb0` (32 bits per pixel required), writes each gray
 value as BGRA, and triggers updates with the MediaTek `hwtcon` ioctls. The
@@ -156,7 +161,7 @@ press (`Power`), a closed cover, or enough idle ticks start `sleep()`.
 `PowerHold` saves state like a sleep entry, draws "Powered off" and exits with
 code 44. `PowerDown` is swallowed while awake. `sleep()` works as follows:
 
-1. Save, draw the sleep screen with a full refresh, turn the light off.
+1. Save, turn the light off, then draw the sleep screen with a full refresh.
 2. If charging, wait on the sleep screen without suspending.
 3. Otherwise arm the clock alarm for the power-off deadline and suspend. Entering
    suspend takes several seconds, so it polls for a wake press or cover-open

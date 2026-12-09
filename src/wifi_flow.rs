@@ -125,8 +125,14 @@ mod tests {
     fn wifi_btn() -> String {
         crate::menu::tap_button(true, crate::menu::LibButton::Wifi)
     }
-    const DONE: &str = "tap:536,1175";
-    const BACK: &str = "tap:536,1175";
+    const DONE: &str = "tap:536,1243";
+    const BACK: &str = "tap:536,1243";
+
+    #[test]
+    fn button_constants_are_the_centres_of_the_drawn_buttons() {
+        assert_eq!(DONE, crate::usb_view::tap_stack(0, 1));
+        assert_eq!(BACK, crate::usb_view::tap_stack(0, 1));
+    }
 
     /// A `FakeWifi` that listens on a chosen address.
     struct AtWifi(FakeWifi, SocketAddr);

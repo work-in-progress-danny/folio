@@ -103,7 +103,7 @@ impl ContentsView {
 impl View for ContentsView {
     fn enter(&mut self, ctx: &mut Ctx) {
         self.render(ctx);
-        ctx.present_all(Refresh::Full);
+        ctx.present_screen();
     }
 
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {

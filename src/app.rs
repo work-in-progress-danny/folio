@@ -43,7 +43,7 @@ impl View for ErrorView {
         }
         ctx.text(Face::Regular, 32.0, MARGIN as f32, y, &line);
         ctx.text_centered(Face::Regular, 36.0, 0, w, h - 160, "Tap anywhere to go back");
-        ctx.present_all(crate::display::Refresh::Full);
+        ctx.present_screen();
     }
 
     fn event(&mut self, ev: Event, _ctx: &mut Ctx) -> Action {
@@ -154,7 +154,7 @@ impl<'a> App<'a> {
         let settings = Settings::load(&state_dir);
         let covers = crate::covers::Covers::load(&state_dir);
         let marks = crate::marks::Marks::load(&state_dir);
-        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, marks, settings, root, state_dir, hw, wifi_available: wifi.available() };
+        let ctx = Ctx { display, canvas: Canvas::new(w, h, WHITE), fonts, state, covers, marks, settings, root, state_dir, hw, wifi_available: wifi.available(), flash_next: true };
         ctx.hw.set_brightness(ctx.settings.effective_light());
         if ctx.hw.has_warmth() {
             ctx.hw.set_warmth(ctx.settings.warmth);
@@ -190,7 +190,8 @@ impl<'a> App<'a> {
         };
         view.enter(&mut self.ctx);
         if power::battery_empty(&mut self.ctx) {
-            power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::BatteryEmpty);
+            let info = view.sleep_info();
+            power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::BatteryEmpty, info);
             return EXIT_POWER_OFF;
         }
         // The view that opened the settings, resumed when they close.
@@ -230,7 +231,8 @@ impl<'a> App<'a> {
                 if battery_ticks >= power::BATTERY_CHECK_TICKS {
                     battery_ticks = 0;
                     if power::battery_empty(&mut self.ctx) {
-                        power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::BatteryEmpty);
+                        let info = view.sleep_info().or_else(|| parent.as_mut().and_then(|p| p.sleep_info()));
+                        power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::BatteryEmpty, info);
                         return EXIT_POWER_OFF;
                     }
                 }
@@ -247,7 +249,8 @@ impl<'a> App<'a> {
                 match pm.filter(ev, &mut self.ctx, view.as_mut()) {
                     Intercept::Swallow => continue,
                     Intercept::PowerOff => {
-                        power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::Powered);
+                        let info = view.sleep_info().or_else(|| parent.as_mut().and_then(|p| p.sleep_info()));
+                        power::power_off_now(&mut self.ctx, view.as_mut(), power::OffScreen::Powered, info);
                         return EXIT_POWER_OFF;
                     }
                     Intercept::Sleep => {

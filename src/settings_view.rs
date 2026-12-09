@@ -11,8 +11,9 @@ const SIZE_Y: i32 = 150;
 const ROW_PITCH: i32 = 100;
 const ROW_H: i32 = 136;
 const FOOTER_H: i32 = 100;
-const MINUS_X: i32 = 420;
-const PLUS_X: i32 = 862;
+/// Square -/+ boxes (face) and the value between them.
+const SIGN_BOX: i32 = 72;
+const VALUE_W: i32 = 380;
 const BOX: i32 = 56;
 const SAMPLE: &str = "The quick brown fox \u{2014} 0123";
 
@@ -48,12 +49,46 @@ fn rows_per_page(ctx: &Ctx) -> usize {
     ((ctx.h() - FOOTER_H - list_y()) / ROW_H).max(1) as usize
 }
 
-fn minus_rect(y: i32) -> (i32, i32, i32, i32) {
-    (MINUS_X, y, CTRL_W, CTRL_H)
+/// Left edge of the + box's face: flush with the right margin; the value and - box lie to its left.
+fn plus_x(w: i32) -> i32 {
+    w - MARGIN - SIGN_BOX
 }
 
-fn plus_rect(y: i32) -> (i32, i32, i32, i32) {
-    (PLUS_X, y, CTRL_W, CTRL_H)
+fn value_x(w: i32) -> i32 {
+    plus_x(w) - VALUE_W
+}
+
+fn minus_x(w: i32) -> i32 {
+    value_x(w) - SIGN_BOX
+}
+
+/// Face of a - / + box in the adjust row at `y` (the shadow falls 6 px left and below it).
+fn face(x: i32, y: i32) -> (i32, i32, i32, i32) {
+    (x, y + (CTRL_H - SIGN_BOX) / 2, SIGN_BOX, SIGN_BOX)
+}
+
+/// Touch target: `CTRL_W` x `CTRL_H` centred on the face.
+fn touch(x: i32, y: i32) -> (i32, i32, i32, i32) {
+    let f = face(x, y);
+    (f.0 + (f.2 - CTRL_W) / 2, y, CTRL_W, CTRL_H)
+}
+
+fn minus_rect(w: i32, y: i32) -> (i32, i32, i32, i32) {
+    touch(minus_x(w), y)
+}
+
+fn plus_rect(w: i32, y: i32) -> (i32, i32, i32, i32) {
+    touch(plus_x(w), y)
+}
+
+/// Raised square box with a drawn sign (24 px wide, 4 px stroke).
+fn sign_box(ctx: &mut Ctx, r: (i32, i32, i32, i32), plus: bool) {
+    crate::usb_view::raised_box(ctx, r);
+    let (cx, cy) = (r.0 + r.2 / 2, r.1 + r.3 / 2);
+    ctx.canvas.fill_rect(cx - 12, cy - 2, 24, 4, BLACK);
+    if plus {
+        ctx.canvas.fill_rect(cx - 2, cy - 12, 4, 24, BLACK);
+    }
 }
 
 impl SettingsView {
@@ -68,10 +103,10 @@ impl SettingsView {
     fn adjust_row(&self, ctx: &mut Ctx, y: i32, label: &str, value: &str) {
         let base = y + CTRL_H / 2 + 12;
         ctx.text(Face::Regular, 36.0, MARGIN as f32, base, label);
-        ctx.sign_button(minus_rect(y), false);
-        let vx = MINUS_X + CTRL_W;
-        ctx.text_centered(Face::Bold, 40.0, vx, PLUS_X - vx, base + 2, value);
-        ctx.sign_button(plus_rect(y), true);
+        let w = ctx.w();
+        sign_box(ctx, face(minus_x(w), y), false);
+        ctx.text_centered(Face::Bold, 40.0, value_x(w), VALUE_W, base + 2, value);
+        sign_box(ctx, face(plus_x(w), y), true);
     }
 
     fn render(&self, ctx: &mut Ctx) {
@@ -171,13 +206,13 @@ impl View for SettingsView {
         self.selected = ctx.fonts.active_name().to_string();
         ctx.fonts.load_samples();
         self.render(ctx);
-        ctx.present_all(Refresh::Full);
+        ctx.present_screen();
     }
 
     fn redraw(&mut self, ctx: &mut Ctx) {
         // Not `enter`: keep the family picked but not yet applied.
         self.render(ctx);
-        ctx.present_all(Refresh::Full);
+        ctx.present_screen();
     }
 
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
@@ -202,9 +237,9 @@ impl View for SettingsView {
                 }
                 let mut changed = true;
                 let pressed = rows().into_iter().enumerate().find_map(|(i, row)| {
-                    if hit(minus_rect(row_y(i)), x, y) {
+                    if hit(minus_rect(ctx.w(), row_y(i)), x, y) {
                         Some((row, false))
-                    } else if hit(plus_rect(row_y(i)), x, y) {
+                    } else if hit(plus_rect(ctx.w(), row_y(i)), x, y) {
                         Some((row, true))
                     } else {
                         None

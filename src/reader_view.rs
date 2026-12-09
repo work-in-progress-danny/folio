@@ -26,9 +26,31 @@ const FOOTER_PX: f32 = 28.0;
 const OVERLAY_H: i32 = 196;
 /// Half-width of the footer clock's area (the clock is centred).
 const CLOCK_HALF: i32 = 90;
-/// Gray of the box drawn behind the marked word: light enough that the black text stays
-/// readable, dark enough to show on e-ink.
-const MARK_GRAY: u8 = 184;
+/// The marked word is drawn as a raised tag: a white box with this outline, `MARK_PAD` px of
+/// space either side of the word (outline included), and a hard black shadow `MARK_SHADOW` px down and to the left.
+const MARK_LINE: i32 = 3;
+const MARK_PAD: i32 = 5;
+const MARK_SHADOW: i32 = 4;
+/// Solid bookmark ribbon in the left margin beside the marked word's line, sized to the text
+/// (`px`), centred in the margin and sitting on the line's x-height-to-cap band; it ends in a V
+/// notch. `base` is the line's baseline.
+fn draw_ribbon(canvas: &mut crate::gfx::Canvas, base: i32, px: f32) {
+    let w = ((px * 0.32).round() as i32).max(8) & !1;
+    let h = ((px * 0.62).round() as i32).max(12);
+    let notch = (h / 3).max(3);
+    let (x, y, half) = ((SIDE - w) / 2, base - h, w / 2);
+    for r in 0..h {
+        let into = r - (h - notch);
+        if into < 0 {
+            canvas.fill_rect(x, y + r, w, 1, BLACK);
+        } else {
+            // The notch opens from the centre; at the bottom row the two tails are 1px wide.
+            let gap = ((into + 1) * (half - 1) + notch - 1) / notch;
+            canvas.fill_rect(x, y + r, half - gap, 1, BLACK);
+            canvas.fill_rect(x + half + gap, y + r, half - gap, 1, BLACK);
+        }
+    }
+}
 
 const TITLE_SEP: &str = " \u{b7} ";
 
@@ -46,6 +68,16 @@ fn join_line(title: Option<&str>, page: &str) -> String {
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
         }
     }
+}
+
+/// Word `i` of a laid-out line as text, without the punctuation around it. A list prefix is
+/// not a word but is a run of text, so the extra leading tokens are skipped.
+fn line_word(l: &text::PLine, i: usize) -> String {
+    let line: String = l.runs.iter().map(|r| r.1.as_str()).collect();
+    let tokens: Vec<&str> = line.split_whitespace().collect();
+    let t = tokens.get(tokens.len().saturating_sub(l.words.len()) + i).copied().unwrap_or("");
+    let core = t.trim_matches(|c: char| !c.is_alphanumeric());
+    if core.is_empty() { t } else { core }.to_string()
 }
 
 pub struct ReaderView {
@@ -154,6 +186,23 @@ impl ReaderView {
             let percent = self.stored_percent(ctx);
             ctx.state.set(&self.key, Pos { spine: self.ch, block: p.start.0, word: p.start.1 }, percent);
         }
+        self.evict();
+    }
+
+    /// Free laid-out chapters far from the current one, so memory stays bounded in long books.
+    /// Kept: the current chapter, the nearest laid-out non-empty chapter on each side (the next
+    /// page turn either way, and the end-of-chapter look-ahead in `stored_percent`), and empty
+    /// chapters, which cost nothing and would otherwise be re-read when skipped.
+    fn evict(&mut self) {
+        let laid = |c: &Option<Rc<Vec<Page>>>| c.as_ref().is_some_and(|p| !p.is_empty());
+        let prev = (0..self.ch).rev().find(|&i| laid(&self.chapters[i]));
+        let next = (self.ch + 1..self.chapters.len()).find(|&i| laid(&self.chapters[i]));
+        for i in 0..self.chapters.len() {
+            if i != self.ch && Some(i) != prev && Some(i) != next && laid(&self.chapters[i]) {
+                self.chapters[i] = None;
+                self.anchors[i] = None;
+            }
+        }
     }
 
     /// Progress to store: 100 only on the very last page of the book, else `percent()` up to 99.
@@ -255,18 +304,87 @@ impl ReaderView {
         self.save(ctx);
     }
 
+    /// Baseline (screen y) of a laid-out line, as `render` draws it.
+    fn line_base(ctx: &Ctx, l: &text::PLine) -> i32 {
+        let face0 = l.runs.first().map(|r| r.0).unwrap_or(Face::Regular);
+        TOP + l.y + (l.h as f32 - l.px) as i32 / 2 + ctx.fonts.ascent(face0, l.px) as i32
+    }
+
+    /// Outer box (x, y, w, h) of the marked word's tag, without the shadow. It is sized from the
+    /// baseline to hold the letters' ascenders and descenders (so a g or y isn't cut off), and may
+    /// reach a few px past the line's own height at tight line spacing.
+    fn mark_tag(l: &text::PLine, base: i32, word: usize) -> (i32, i32, i32, i32) {
+        let (x0, x1) = l.words[word - l.first_word];
+        let left = SIDE + x0 as i32 - MARK_PAD;
+        let right = SIDE + x1.ceil() as i32 + MARK_PAD;
+        let top = base - (l.px * 0.80).round() as i32 - MARK_LINE;
+        let bottom = base + (l.px * 0.27).round() as i32 + MARK_LINE;
+        (left, top, right - left, bottom - top)
+    }
+
+    /// Whether (x, y) is on the marked word's tag (shadow included) on the current page.
+    fn on_mark(&mut self, ctx: &Ctx, x: i32, y: i32) -> bool {
+        let Some(m) = self.mark.filter(|m| m.spine == self.ch) else { return false };
+        let pages = self.pages(ctx, self.ch);
+        let Some(page) = pages.get(self.page) else { return false };
+        page.lines.iter().filter(|l| l.block == m.block && (l.first_word..l.first_word + l.words.len()).contains(&m.word)).any(|l| {
+            let (bx, by, bw, bh) = Self::mark_tag(l, Self::line_base(ctx, l), m.word);
+            hit((bx - MARK_SHADOW, by, bw + MARK_SHADOW, bh + MARK_SHADOW), x, y)
+        })
+    }
+
+    /// The marked word's text and page number (from 1, within its chapter), if the book has a mark.
+    fn mark_info(&mut self, ctx: &Ctx) -> Option<menu::MarkInfo> {
+        let m = self.mark.filter(|m| m.spine < self.chapters.len())?;
+        let pages = self.pages(ctx, m.spine);
+        if pages.is_empty() {
+            return None;
+        }
+        let page = text::find_page(&pages, m.block, m.word);
+        let word = pages[page]
+            .lines
+            .iter()
+            .find(|l| l.block == m.block && (l.first_word..l.first_word + l.words.len()).contains(&m.word))
+            .map(|l| line_word(l, m.word - l.first_word))
+            .unwrap_or_default();
+        Some(menu::MarkInfo { word, page: page + 1 })
+    }
+
+    /// The reader menu's bottom card, with the book's mark.
+    fn panel(&mut self, ctx: &Ctx) -> menu::LightPanel {
+        let mut p = menu::LightPanel::new(ctx);
+        p.mark = self.mark_info(ctx);
+        p
+    }
+
+    /// Close the menu and show the page holding the marked word (the mark stays).
+    fn goto_mark(&mut self, ctx: &mut Ctx) {
+        let Some(m) = self.mark.filter(|m| m.spine < self.chapters.len()) else { return };
+        let pages = self.pages(ctx, m.spine);
+        if pages.is_empty() {
+            return;
+        }
+        self.overlay = false;
+        self.ch = m.spine;
+        self.page = text::find_page(&pages, m.block, m.word);
+        self.turns += 1;
+        self.render(ctx);
+        ctx.present_all(if self.turns.is_multiple_of(FULL_EVERY) { Refresh::Full } else { Refresh::Page });
+        self.save(ctx);
+    }
+
     fn render(&mut self, ctx: &mut Ctx) {
         ctx.clear();
         let pages = self.pages(ctx, self.ch);
         if let Some(page) = pages.get(self.page) {
             for l in &page.lines {
-                let face0 = l.runs.first().map(|r| r.0).unwrap_or(Face::Regular);
-                let base = TOP + l.y + (l.h as f32 - l.px) as i32 / 2 + ctx.fonts.ascent(face0, l.px) as i32;
+                let base = Self::line_base(ctx, l);
                 if let Some(m) = self.mark.filter(|m| m.spine == self.ch && m.block == l.block && (l.first_word..l.first_word + l.words.len()).contains(&m.word)) {
-                    let (x0, x1) = l.words[m.word - l.first_word];
-                    let left = SIDE + x0 as i32 - 4;
-                    let right = SIDE + x1.ceil() as i32 + 4;
-                    ctx.canvas.fill_rect(left, TOP + l.y, right - left, l.h, MARK_GRAY);
+                    let (x, y, w, h) = Self::mark_tag(l, base, m.word);
+                    ctx.canvas.round_rect_fill(x - MARK_SHADOW, y + MARK_SHADOW, w, h, RADIUS, BLACK);
+                    ctx.canvas.round_rect_fill(x, y, w, h, RADIUS, WHITE);
+                    ctx.canvas.round_rect_outline(x, y, w, h, MARK_LINE, RADIUS, BLACK);
+                    draw_ribbon(&mut ctx.canvas, base, l.px);
                 }
                 let mut x = (SIDE as f32) + l.x;
                 for (face, s) in &l.runs {
@@ -319,7 +437,7 @@ impl ReaderView {
         let right = format!("{}% of book", self.percent());
         let title = self.current_entry(ctx).map(|i| self.epub.toc[i].title.clone()).filter(|t| !t.trim().is_empty());
         let rw = ctx.fonts.text_width(Face::Regular, 28.0, &right);
-        let room = (ctx.w() - 2 * SIDE) as f32 - rw - 30.0;
+        let room = menu::INNER_W as f32 - rw - 30.0;
         let left = match title {
             None => tail,
             Some(t) => {
@@ -339,12 +457,12 @@ impl ReaderView {
         };
         let st = ctx.status();
         menu::draw(ctx, Kind::Reader, &title, &detail, &right, &st);
-        let panel = menu::Layout::new(ctx, Kind::Reader).h;
+        let panel = menu::Layout::new(ctx, Kind::Reader).card.bottom();
         let (cover, bottom_from) = self.menu_cover(ctx);
         let w = ctx.w();
         ctx.canvas.fill_rect(0, panel, w, cover - panel, WHITE);
-        let bottom = menu::LightPanel::new(ctx);
-        ctx.canvas.fill_rect(0, bottom_from, w, bottom.y - bottom_from, WHITE);
+        let bottom = self.panel(ctx);
+        ctx.canvas.fill_rect(0, bottom_from, w, bottom.card.y - bottom_from, WHITE);
         bottom.draw(ctx);
         self.shown_status = Some(st);
     }
@@ -364,8 +482,8 @@ impl ReaderView {
     /// text line that its bottom edge would otherwise cut in half (returns that height), and the
     /// bottom panel extended up to the top of a line that its top edge would cut (returns that y).
     fn menu_cover(&mut self, ctx: &Ctx) -> (i32, i32) {
-        let top = menu::Layout::new(ctx, Kind::Reader).h;
-        let bottom = menu::LightPanel::new(ctx).y;
+        let top = menu::Layout::new(ctx, Kind::Reader).card.bottom();
+        let bottom = menu::LightPanel::new(ctx).card.y;
         let pages = self.pages(ctx, self.ch);
         let Some(page) = pages.get(self.page) else { return (top, bottom) };
         let lines = || page.lines.iter().map(|l| (TOP + l.y - 2, TOP + l.y + l.h + 2));
@@ -392,13 +510,13 @@ impl ReaderView {
         }
         if self.overlay {
             let lay = menu::Layout::new(ctx, Kind::Reader);
-            let panel = menu::LightPanel::new(ctx);
-            match menu::reader_hit_test(&lay, &panel, ctx.w(), x, y) {
+            let panel = self.panel(ctx);
+            match menu::reader_hit_test(&lay, &panel, x, y, menu::levels(ctx)) {
                 Hit::Power => menu::toggle_backlight(ctx, Kind::Reader),
-                Hit::LightDown => menu::adjust(ctx, Kind::Reader, false, false),
-                Hit::LightUp => menu::adjust(ctx, Kind::Reader, false, true),
-                Hit::WarmDown => menu::adjust(ctx, Kind::Reader, true, false),
-                Hit::WarmUp => menu::adjust(ctx, Kind::Reader, true, true),
+                Hit::Flush => ctx.present_all(Refresh::Full),
+                Hit::Light(l) => menu::set_level(ctx, Kind::Reader, false, l),
+                Hit::Warm(l) => menu::set_level(ctx, Kind::Reader, true, l),
+                Hit::GoToMark => self.goto_mark(ctx),
                 Hit::Button(0) => return Action::ToLibrary,
                 Hit::Button(1) => {
                     let current = self.current_entry(ctx);
@@ -413,6 +531,11 @@ impl ReaderView {
                 Hit::Outside | Hit::Close => self.set_overlay(ctx, false),
                 Hit::Inside => {}
             }
+        } else if self.on_mark(ctx, x, y) {
+            self.mark = None;
+            ctx.marks.set(&self.key, None);
+            self.render(ctx);
+            ctx.present_all(Refresh::Page);
         } else if y < OVERLAY_H {
             self.set_overlay(ctx, true);
         } else {
@@ -426,7 +549,7 @@ impl ReaderView {
 impl View for ReaderView {
     fn enter(&mut self, ctx: &mut Ctx) {
         self.render(ctx);
-        ctx.present_all(Refresh::Full);
+        ctx.present_screen();
     }
 
     fn tick(&mut self, ctx: &mut Ctx) -> bool {
@@ -434,13 +557,13 @@ impl View for ReaderView {
         if self.overlay {
             let st = ctx.status();
             if self.shown_status.as_ref() != Some(&st) {
-                let a = menu::draw_status(ctx, Kind::Reader, &st);
+                let a = menu::draw_status(ctx, Kind::Reader, true, &st);
                 self.shown_status = Some(st);
                 ctx.present(a, Refresh::Page);
                 did = true;
             }
         }
-        // The open menu's bottom panel covers the footer clock; render redraws it on close.
+        // The open menu's bottom card covers the footer clock; render redraws it on close.
         if ctx.settings.footer_clock && !self.overlay {
             let c = ctx.clock_text();
             if self.shown_clock.as_deref() != Some(c.as_str()) {

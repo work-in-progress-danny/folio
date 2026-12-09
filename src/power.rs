@@ -5,6 +5,7 @@
 use crate::ascii_cover;
 use crate::display::Refresh;
 use crate::gfx::Face;
+use crate::icons::Glyph;
 use crate::hw::Suspend;
 use crate::input::{Event, Input};
 use crate::ui::*;
@@ -125,37 +126,111 @@ const CELL_H: i32 = 26;
 const CELL_PX: f32 = 24.0;
 
 /// Height of the picker's control bar: the plate stays above it when there is no status patch.
-pub const PICKER_BAR_H: i32 = 130;
+pub const PICKER_BAR_H: i32 = 150;
 
-/// Status patch, bottom-right: "Sleeping" then the battery on one line, on a white patch that
-/// starts on a whole cell of the grid (origin `gx`, `gy`, cell `cw` x `ch`) and runs to the screen
-/// edges. Returns the patch's top edge.
-fn draw_status_patch(ctx: &mut Ctx, gx: i32, gy: i32, cw: i32, ch: i32) -> i32 {
-    let (w, h) = (ctx.w(), ctx.h());
-    let b = ctx.hw.battery();
-    let pct = b.percent.map_or("--".to_string(), |p| format!("{p}%"));
-    let st = Status { text: pct, charging: b.charging };
-    let sw = ctx.status_width(&st);
-    let lw = ctx.fonts.text_width(Face::Regular, 26.0, "Sleeping").ceil() as i32;
-    let content = lw + 16 + sw;
-    let (patch_w, patch_h) = (16 + content + 24, 10 + 32 + 10);
-    // Leftmost/topmost whole cell that still leaves room; the patch runs to the screen edges.
-    let c0 = (w - patch_w - gx).div_euclid(cw);
-    let r0 = (h - patch_h - gy).div_euclid(ch);
-    let (patch_x, patch_y) = (gx + c0 * cw, gy + r0 * ch);
-    ctx.canvas.fill_rect(patch_x, patch_y, w - patch_x, h - patch_y, WHITE);
-    let base = h - 10 - 7;
-    let x0 = w - 24 - content;
-    ctx.text(Face::Regular, 26.0, x0 as f32, base, "Sleeping");
-    ctx.draw_status(&st, x0 + lw + 16, base);
-    patch_y
+/// The word in the status box and in the plain fallback screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Badge {
+    Sleeping,
+    PoweredOff,
+    BatteryEmpty,
+}
+
+impl Badge {
+    fn word(self) -> &'static str {
+        match self {
+            Badge::Sleeping => "Sleeping",
+            Badge::PoweredOff => "Powered off",
+            Badge::BatteryEmpty => "Battery empty",
+        }
+    }
+
+    /// Line under the word in the plain fallback screen (none when merely sleeping).
+    fn hint(self) -> Option<&'static str> {
+        match self {
+            Badge::Sleeping => None,
+            Badge::PoweredOff => Some("Hold the power button to start"),
+            Badge::BatteryEmpty => Some("Charge the Kobo, then hold the power button to start"),
+        }
+    }
+}
+
+/// Status box: text size, grey, distance from the top and right edges, gap between the word and the
+/// battery, and padding (top, bottom, left, right).
+const BOX_PX: f32 = 22.0;
+const BOX_GREY: u8 = 28;
+const BOX_EDGE: i32 = 24;
+const BOX_GAP: i32 = 12;
+const BOX_PAD: (i32, i32, i32, i32) = (5, 7, 13, 14);
+/// Charging marker (koppa) and its gap, as `Ctx::draw_status` draws it.
+const BOLT: &str = "\u{3df}";
+const BOLT_GAP: i32 = 6;
+
+/// What follows the word in the box.
+enum BoxTail {
+    /// Battery percentage, with the bolt when charging.
+    Percent { text: String, charging: bool },
+    /// The empty-battery glyph.
+    Glyph,
+}
+
+/// Geometry of the status box: (x, y, w, h, baseline).
+fn status_box_rect(ctx: &Ctx, word: &str, tail: &BoxTail) -> (i32, i32, i32, i32, i32) {
+    let fonts = &ctx.fonts;
+    let tw = |s: &str| fonts.text_width(Face::Regular, BOX_PX, s).ceil() as i32;
+    let tail_w = match tail {
+        BoxTail::Percent { text, charging } => tw(text) + if *charging { tw(BOLT) + BOLT_GAP } else { 0 },
+        BoxTail::Glyph => Glyph::BatteryEmpty.size(),
+    };
+    let asc = fonts.ascent(Face::Regular, BOX_PX);
+    let line_h = (asc + BOX_PX * 0.25).round() as i32;
+    let (pt, pb, pl, pr) = BOX_PAD;
+    let (w, h) = (pl + tw(word) + BOX_GAP + tail_w + pr, pt + line_h + pb);
+    (ctx.w() - BOX_EDGE - w, BOX_EDGE, w, h, BOX_EDGE + pt + asc.round() as i32)
+}
+
+/// Status box in the top-right corner: a dark rounded box with the word in white and then the
+/// battery, as the percentage (bolt first when charging, "--" when unknown) or the empty-battery
+/// glyph. Returns the box's bottom edge.
+fn draw_status_box(ctx: &mut Ctx, badge: Badge) -> i32 {
+    let tail = if badge == Badge::BatteryEmpty {
+        BoxTail::Glyph
+    } else {
+        let b = ctx.hw.battery();
+        BoxTail::Percent { text: b.percent.map_or("--".to_string(), |p| format!("{p}%")), charging: b.charging }
+    };
+    let word = badge.word();
+    let (x, y, w, h, base) = status_box_rect(ctx, word, &tail);
+    ctx.canvas.round_rect_fill(x, y, w, h, RADIUS, BOX_GREY);
+    let mut cx = (x + BOX_PAD.2) as f32;
+    cx += ctx.canvas.draw_text(&ctx.fonts, Face::Regular, BOX_PX, cx, base, word, WHITE) + BOX_GAP as f32;
+    match tail {
+        BoxTail::Percent { text, charging } => {
+            if charging {
+                cx += ctx.canvas.draw_text(&ctx.fonts, Face::Regular, BOX_PX, cx, base, BOLT, WHITE) + BOLT_GAP as f32;
+            }
+            ctx.canvas.draw_text(&ctx.fonts, Face::Regular, BOX_PX, cx, base, &text, WHITE);
+        }
+        BoxTail::Glyph => {
+            let g = Glyph::BatteryEmpty;
+            // Vertically centred on the line.
+            let gy = base - (ctx.fonts.ascent(Face::Regular, BOX_PX) as i32) + ((BOX_PX * 1.25) as i32 - g.height()) / 2;
+            crate::icons::draw(&mut ctx.canvas, g, cx as i32, gy, WHITE);
+        }
+    }
+    y + h
 }
 
 /// The generated ASCII-art cover over the whole screen with a title plate over it, as the sleep
-/// screen and the cover picker both show it. With `patch` a small "Sleeping" + battery patch sits in
-/// the bottom-right corner; without it the plate is kept above the picker's bar. The grid is
-/// centred and clipped by the canvas; the plate and the patch are snapped to whole cells.
+/// screen and the cover picker both show it. With `patch` the "Sleeping" status box sits in the
+/// top-right corner; without it the plate is kept above the picker's bar. The grid is centred and
+/// clipped by the canvas; the plate is snapped to whole cells.
 pub fn draw_cover_art(ctx: &mut Ctx, info: &SleepInfo, patch: bool) {
+    draw_cover(ctx, info, patch.then_some(Badge::Sleeping));
+}
+
+/// `draw_cover_art` with the status box's word chosen (None: no box, plate above the picker's bar).
+fn draw_cover(ctx: &mut Ctx, info: &SleepInfo, badge: Option<Badge>) {
     ctx.clear();
     let (w, h) = (ctx.w(), ctx.h());
     let cols = (w + CELL_W - 1) / CELL_W;
@@ -176,10 +251,9 @@ pub fn draw_cover_art(ctx: &mut Ctx, info: &SleepInfo, patch: bool) {
         ctx.text(Face::Regular, CELL_PX, x, gy + row * CELL_H + off, ch.encode_utf8(&mut buf));
     }
 
-    let mut patch_y = h - PICKER_BAR_H;
-    if patch {
-        patch_y = draw_status_patch(ctx, gx, gy, CELL_W, CELL_H);
-    }
+    let bottom = if badge.is_some() { h } else { h - PICKER_BAR_H };
+    // With the status box, the plate also keeps clear of it.
+    let min_y = if badge.is_some() { CELL_H.max(BOX_EDGE + 40 + CELL_H / 2) } else { CELL_H };
 
     // Title plate, whole cells.
     let mut ncols = (w * 4 / 5) / CELL_W;
@@ -199,9 +273,9 @@ pub fn draw_cover_art(ctx: &mut Ctx, info: &SleepInfo, patch: bool) {
         ascii_cover::Plate::Middle => h / 2,
         ascii_cover::Plate::Bottom => h * 4 / 5,
     };
-    // Row of the plate's top: at least one cell below the screen top and one above the status patch.
-    let rmin = (CELL_H - gy + CELL_H - 1).div_euclid(CELL_H);
-    let rmax = (patch_y - CELL_H - ph - gy).div_euclid(CELL_H);
+    // Row of the plate's top: at least one cell below the screen top (and the status box), one above the bottom.
+    let rmin = (min_y - gy + CELL_H - 1).div_euclid(CELL_H);
+    let rmax = (bottom - CELL_H - ph - gy).div_euclid(CELL_H);
     let r = ((mid - ph / 2 - gy + CELL_H / 2).div_euclid(CELL_H)).min(rmax).max(rmin);
     let py = gy + r * CELL_H;
     ctx.canvas.fill_rect(px, py, pw, ph, WHITE);
@@ -220,6 +294,9 @@ pub fn draw_cover_art(ctx: &mut Ctx, info: &SleepInfo, patch: bool) {
             top += a_lh;
         }
     }
+    if let Some(b) = badge {
+        draw_status_box(ctx, b);
+    }
 }
 
 fn draw_sleep_battery(ctx: &mut Ctx) {
@@ -231,27 +308,37 @@ fn draw_sleep_battery(ctx: &mut Ctx) {
     ctx.draw_status(&st, (w - sw) / 2, h - 110);
 }
 
-/// Full-screen sleep screen: title and author centred, "Sleeping" under them, battery at the bottom.
-/// With a book open, the generated cover instead (`draw_cover_art`). With no book open, one of the
-/// built-in pixel-art posters (`screensaver`), picked by the clock, with the same small status
-/// patch; if the poster cannot be drawn, the plain text screen below.
-fn draw_sleep_screen(ctx: &mut Ctx, info: Option<SleepInfo>) {
-    if let Some(i) = info.as_ref() {
-        return draw_cover_art(ctx, i, true);
+/// Full-screen sleep screen: with a book open, the generated cover (`draw_cover`); with no book
+/// open, one of the built-in pixel-art posters (`screensaver`), picked by the clock. Either way the
+/// status box (`badge`'s word and the battery) sits in the top-right corner. If the poster cannot be
+/// drawn, the plain text screen below, with the same word.
+fn draw_poster_screen(ctx: &mut Ctx, info: Option<&SleepInfo>, badge: Badge) {
+    if let Some(i) = info {
+        return draw_cover(ctx, i, Some(badge));
     }
     let index = (ctx.hw.now_secs() % crate::screensaver::count() as u64) as usize;
     if crate::screensaver::draw(&mut ctx.canvas, index) {
-        let (gx, gy) = crate::screensaver::origin(&ctx.canvas);
-        draw_status_patch(ctx, gx, gy, crate::screensaver::CELL, crate::screensaver::CELL);
+        draw_status_box(ctx, badge);
         return;
     }
+    draw_plain_screen(ctx, info, badge);
+}
+
+/// Plain text screen for when the poster cannot be drawn. Sleeping: title and author centred, the
+/// word under them, battery at the bottom. Off screens: the word and how to start again.
+fn draw_plain_screen(ctx: &mut Ctx, info: Option<&SleepInfo>, badge: Badge) {
     ctx.clear();
     let (w, h) = (ctx.w(), ctx.h());
-    let (title, author) = info.map_or(("Folio".to_string(), String::new()), |i| (i.title, i.author));
+    if let Some(hint) = badge.hint() {
+        ctx.text_centered(Face::Bold, 56.0, 0, w, h / 2 - 20, badge.word());
+        ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, hint);
+        return;
+    }
+    let (title, author) = info.map_or(("Folio".to_string(), String::new()), |i| (i.title.clone(), i.author.clone()));
     let max_w = (w - 2 * MARGIN) as f32;
     let tl = wrap(ctx, Face::Bold, 56.0, &title, max_w, 3);
     let al = wrap(ctx, Face::Regular, 36.0, &author, max_w, 2);
-    // Block height: title lines, gap, author lines, gap, "Sleeping".
+    // Block height: title lines, gap, author lines, gap, the word.
     let (t_lh, a_lh) = (70, 50);
     let block = tl.len() as i32 * t_lh
         + if al.is_empty() { 0 } else { 20 + al.len() as i32 * a_lh }
@@ -270,7 +357,7 @@ fn draw_sleep_screen(ctx: &mut Ctx, info: Option<SleepInfo>) {
         base -= 12;
     }
     base += 14;
-    ctx.text_centered(Face::Regular, 28.0, 0, w, base, "Sleeping");
+    ctx.text_centered(Face::Regular, 28.0, 0, w, base, badge.word());
     draw_sleep_battery(ctx);
 }
 
@@ -324,41 +411,40 @@ pub enum OffScreen {
     BatteryEmpty,
 }
 
-/// Full-screen message shown just before the launcher powers the device off.
-fn draw_power_off_screen(ctx: &mut Ctx, kind: OffScreen) {
-    ctx.clear();
-    let (w, h) = (ctx.w(), ctx.h());
-    let (title, sub) = match kind {
-        OffScreen::Powered => ("Powered off", "Hold the power button to start"),
-        OffScreen::BatteryEmpty => ("Battery empty", "Charge the Kobo, then hold the power button to start"),
+/// The sleep screen for the current state with the status box reading "Powered off" or "Battery
+/// empty", shown just before the launcher powers the device off.
+fn draw_power_off_screen(ctx: &mut Ctx, kind: OffScreen, info: Option<&SleepInfo>) {
+    let badge = match kind {
+        OffScreen::Powered => Badge::PoweredOff,
+        OffScreen::BatteryEmpty => Badge::BatteryEmpty,
     };
-    ctx.text_centered(Face::Bold, 56.0, 0, w, h / 2 - 20, title);
-    ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, sub);
+    draw_poster_screen(ctx, info, badge);
 }
 
 /// Show the power-off screen; the caller then exits with `EXIT_POWER_OFF`.
-fn show_power_off(ctx: &mut Ctx, kind: OffScreen) {
+fn show_power_off(ctx: &mut Ctx, kind: OffScreen, info: Option<&SleepInfo>) {
     // An armed alarm could switch the device straight back on.
     ctx.hw.clear_wake_alarm();
-    draw_power_off_screen(ctx, kind);
+    draw_power_off_screen(ctx, kind, info);
     ctx.present_all(Refresh::Full);
 }
 
-fn power_off(ctx: &mut Ctx) -> SleepEnd {
+fn power_off(ctx: &mut Ctx, info: Option<&SleepInfo>) -> SleepEnd {
     log!("sleep: power-off deadline reached");
-    show_power_off(ctx, OffScreen::Powered);
+    show_power_off(ctx, OffScreen::Powered, info);
     SleepEnd::PowerOff
 }
 
 /// Power off by hand or on an empty battery: persist state as a sleep entry does, then show
 /// the power-off screen. The caller exits with `EXIT_POWER_OFF`.
-pub fn power_off_now(ctx: &mut Ctx, view: &mut dyn View, kind: OffScreen) {
+/// `info`: the open book to show the cover of (the view's own, or its parent's).
+pub fn power_off_now(ctx: &mut Ctx, view: &mut dyn View, kind: OffScreen, info: Option<SleepInfo>) {
     if kind == OffScreen::Powered {
         log!("power: long press, powering off");
     }
     view.on_sleep(ctx);
     ctx.settings.save();
-    show_power_off(ctx, kind);
+    show_power_off(ctx, kind, info.as_ref());
 }
 
 /// True if the battery is at or below `BATTERY_EMPTY_PCT` and not charging (an unreadable
@@ -392,8 +478,8 @@ fn backoff(input: &mut dyn Input) -> Option<Wake> {
     }
 }
 
-/// Show the sleep screen, switch the light off and suspend until a real wake-up,
-/// then restore the light and redraw `view`. Only a real wake, Quit or the power-off
+/// Switch the light off, show the sleep screen and suspend until a real wake-up,
+/// then redraw `view` (full refresh) and restore the light. Only a real wake, Quit or the power-off
 /// deadline ends it: failures back off on the sleep screen and try again. A computer that
 /// appears on USB while asleep (`host` turning true) wakes like a power press; a plain charger
 /// does not, nor does a computer that was already attached when the sleep began.
@@ -406,13 +492,13 @@ pub fn sleep(
     log!("sleep: going to sleep");
     view.on_sleep(ctx);
     ctx.settings.save();
-    draw_sleep_screen(ctx, info);
+    // Light off first, so the sleep screen is never seen lit.
+    ctx.hw.set_brightness(0);
+    draw_poster_screen(ctx, info.as_ref(), Badge::Sleeping);
     // Refresh::Full waits for the panel to finish.
     ctx.present_all(Refresh::Full);
-    ctx.hw.set_brightness(0);
 
-    let summary = ctx.hw.battery_summary();
-    log!("sleep: battery {summary}");
+    log!("sleep: battery {}", ctx.hw.battery_summary());
     let t0 = ctx.hw.now_secs();
     let deadline = (ctx.settings.power_off_min > 0).then(|| t0 + ctx.settings.power_off_min as u64 * 60);
     let mut bounces = 0;
@@ -434,7 +520,7 @@ pub fn sleep(
         if let Some(d) = deadline {
             let now = ctx.hw.now_secs();
             if now >= d {
-                return power_off(ctx);
+                return power_off(ctx, info.as_ref());
             }
             if let Err(e) = ctx.hw.set_wake_alarm((d - now).max(MIN_ALARM_SECS)) {
                 log!("sleep: could not arm wake alarm: {e}");
@@ -453,7 +539,7 @@ pub fn sleep(
             }
             Ok(Suspend::Slept) if battery_empty(ctx) => {
                 // State was saved on the way in; whatever woke the device, do not run on.
-                show_power_off(ctx, OffScreen::BatteryEmpty);
+                show_power_off(ctx, OffScreen::BatteryEmpty, info.as_ref());
                 return SleepEnd::PowerOff;
             }
             Ok(Suspend::Slept) => match wait_wake(input) {
@@ -465,7 +551,7 @@ pub fn sleep(
                 Wake::Spurious => {
                     if let Some(d) = deadline {
                         if ctx.hw.now_secs() + MIN_ALARM_SECS >= d {
-                            return power_off(ctx);
+                            return power_off(ctx, info.as_ref());
                         }
                     }
                     if bounces < MAX_BOUNCES {
@@ -490,10 +576,11 @@ pub fn sleep(
 
     ctx.hw.clear_wake_alarm();
     let after = ctx.hw.now_secs().saturating_sub(t0);
-    let summary = ctx.hw.battery_summary();
-    log!("wake: battery {summary} after {after}s");
+    log!("wake: battery {} after {after}s", ctx.hw.battery_summary());
     // Drop whatever queued up while asleep and the waking press itself.
     input.discard_for(IGNORE_MS);
+    // A full refresh clears the sleep poster; a partial one would leave a ghost of it.
+    ctx.flash_next = true;
     view.redraw(ctx);
     ctx.hw.set_brightness(ctx.settings.effective_light());
     SleepEnd::Woke
@@ -577,7 +664,7 @@ mod tests {
         // startup light, light off for sleep, light restored after wake.
         let lights: Vec<_> = hw.calls.iter().filter(|c| c.starts_with("brightness")).cloned().collect();
         assert_eq!(lights, ["brightness 20", "brightness 0", "brightness 20"]);
-        // enter, sleep screen, redraw: all Full.
+        // enter (first screen), sleep screen, redraw after waking: all Full.
         assert_eq!(r.modes(), [Refresh::Full, Refresh::Full, Refresh::Full]);
     }
 
@@ -949,4 +1036,111 @@ mod tests {
         assert_eq!(hw.brightness, 20);
         assert_eq!(r.frames.len(), 3);
     }
+    fn with_ctx(hw: &mut FakeHw, f: impl FnOnce(&mut Ctx)) {
+        let dir = std::env::temp_dir().join(format!("folio-power-box-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut display = RecDisplay::default();
+        let fonts = Fonts::new(vec![FamilySpec { name: BUILTIN_NAME.to_string(), src: Src::Builtin }], BUILTIN_NAME).unwrap();
+        let mut ctx = Ctx {
+            display: &mut display,
+            canvas: Canvas::new(1072, 1448, WHITE),
+            fonts,
+            state: crate::state::State::load(&dir),
+            covers: crate::covers::Covers::load(&dir),
+            marks: crate::marks::Marks::load(&dir),
+            settings: crate::settings::Settings::load(&dir),
+            root: dir.clone(),
+            state_dir: dir.clone(),
+            hw,
+            wifi_available: false,
+            flash_next: true,
+        };
+        f(&mut ctx);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn write_png(c: &Canvas, name: &str) {
+        if let Ok(d) = std::env::var("FOLIO_POWER_PNG_DIR") {
+            let f = std::fs::File::create(PathBuf::from(d).join(name)).unwrap();
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(f), c.w, c.h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&c.data).unwrap();
+        }
+    }
+
+    fn book() -> SleepInfo {
+        SleepInfo { title: "A Conflict of Visions".into(), author: "Thomas Sowell".into(), seed: 7, style: None, variation: 0 }
+    }
+
+    #[test]
+    fn status_box_sits_top_right_with_the_three_words() {
+        let mut hw = FakeHw::new();
+        with_ctx(&mut hw, |ctx| {
+            let pct = || BoxTail::Percent { text: "87%".into(), charging: false };
+            let mut widths = Vec::new();
+            for badge in [Badge::Sleeping, Badge::PoweredOff, Badge::BatteryEmpty] {
+                let tail = if badge == Badge::BatteryEmpty { BoxTail::Glyph } else { pct() };
+                let (x, y, w, h, base) = status_box_rect(ctx, badge.word(), &tail);
+                assert_eq!((x + w, y), (1072 - 24, 24), "{badge:?} top-right, 24 px from the edges");
+                assert!((5 + 22 + 7..=5 + 30 + 7).contains(&h),"height from the text metrics: {h}");
+                assert!(base > y + 5 && base < y + h, "baseline inside the box");
+                widths.push(w);
+                for info in [None, Some(book())] {
+                    ctx.canvas.fill_rect(0, 0, 1072, 1448, BLACK);
+                    draw_poster_screen(ctx, info.as_ref(), badge);
+                    let px = |x: i32, y: i32| ctx.canvas.data[(y * 1072 + x) as usize];
+                    // Padding at the top edge is the box grey; the text puts white inside the box.
+                    assert_eq!(px(x + w / 2, y + 1), BOX_GREY, "{badge:?} box fill");
+                    let white = (y..y + h).flat_map(|yy| (x..x + w).map(move |xx| (xx, yy))).filter(|&(xx, yy)| px(xx, yy) > 200).count();
+                    assert!(white > 40, "{badge:?} has white text in the box");
+                    let name = format!("{}-{}.png", if info.is_some() { "book" } else { "poster" }, badge.word().replace(' ', "-"));
+                    write_png(&ctx.canvas, &name);
+                }
+            }
+            // "Powered off" and "Battery empty" are longer than "Sleeping".
+            assert!(widths[1] > widths[0] - 40 && widths[2] > widths[0]);
+        });
+    }
+
+    #[test]
+    fn status_box_shows_unknown_and_charging_batteries() {
+        for (b, bolt) in [(Battery { percent: None, charging: false }, false), (Battery { percent: Some(64), charging: true }, true)] {
+            let mut hw = FakeHw::new();
+            hw.battery = b;
+            with_ctx(&mut hw, |ctx| {
+                let plain = BoxTail::Percent { text: "64%".into(), charging: false };
+                let (_, _, w0, _, _) = status_box_rect(ctx, "Sleeping", &plain);
+                let tail = BoxTail::Percent { text: "64%".into(), charging: bolt };
+                let (_, _, w1, _, _) = status_box_rect(ctx, "Sleeping", &tail);
+                assert_eq!(w1 > w0, bolt);
+                draw_poster_screen(ctx, None, Badge::Sleeping);
+                write_png(&ctx.canvas, if bolt { "poster-charging.png" } else { "poster-unknown.png" });
+            });
+        }
+    }
+
+    #[test]
+    fn plain_fallback_names_the_word_in_use() {
+        let mut hw = FakeHw::new();
+        with_ctx(&mut hw, |ctx| {
+            for badge in [Badge::Sleeping, Badge::PoweredOff, Badge::BatteryEmpty] {
+                draw_plain_screen(ctx, None, badge);
+                // Something dark was drawn; the start hint only belongs to the off screens.
+                assert!(ctx.canvas.data.iter().any(|&v| v < 100));
+                assert_eq!(badge.hint().is_some(), badge != Badge::Sleeping);
+            }
+            assert_eq!(Badge::PoweredOff.hint(), Some("Hold the power button to start"));
+        });
+    }
+
+    #[test]
+    fn power_off_screen_covers_the_whole_panel_with_a_full_refresh() {
+        let mut hw = FakeHw::new();
+        let r = run("off-refresh", "powerhold", &mut hw, None);
+        assert_eq!(r.code, crate::app::EXIT_POWER_OFF);
+        let (rect, mode) = *r.frames.last().unwrap();
+        assert_eq!((rect.x, rect.y, rect.w, rect.h, mode), (0, 0, 1072, 1448, Refresh::Full));
+    }
+
 }

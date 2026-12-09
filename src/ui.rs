@@ -31,14 +31,31 @@ const BOX_PAD_H: i32 = 18;
 const BOX_PAD_V: i32 = 10;
 /// Edge of the square holding a drawn icon (about the cap height of 40px text).
 const ICON: i32 = 28;
-/// Drawn minus / plus sign: width and stroke.
-const SIGN_W: i32 = 24;
-const SIGN_STROKE: i32 = 4;
 /// Corner radius of boxes, cards, checkboxes and plates.
 pub const RADIUS: i32 = 6;
-/// Height of the rising level bar's box, and the gap between its bars.
-pub const LEVEL_BAR_H: i32 = 60;
-const LEVEL_GAP: i32 = 6;
+/// Room kept down and to the left of a button box, in pixels. Buttons are flat (no shadow) but
+/// the layout still leaves this gap, where the hard shadow used to be.
+pub const SHADOW: i32 = 6;
+/// Cards (panels): room kept left of and below a card (it used to hold a shadow), and the
+/// outline thickness. Cards are flat.
+pub const CARD_SHADOW: i32 = 12;
+pub const CARD_LINE: i32 = 4;
+/// Icon-and-label buttons (`symbol_button`): gap between icon and label, and the "Aa" symbol size.
+const SYMBOL_GAP: i32 = 12;
+const AA_PX: f32 = 38.0;
+/// The compact button (`compact_button`): label size, side padding, vertical padding, and the gap
+/// between glyph and label.
+const COMPACT_PX: f32 = 30.0;
+const COMPACT_PAD_H: i32 = 16;
+const COMPACT_PAD_V: i32 = 10;
+const COMPACT_GAP: i32 = 10;
+/// Grey of a disabled button's outline, glyph and label.
+pub const DISABLED_GREY: u8 = 153;
+/// Edge of the glyph drawn in a `symbol_button`.
+const SYMBOL_ICON: i32 = 40;
+/// Level cells: gap between neighbours (3 px each side of a cell) and cell height.
+const CELL_GAP: i32 = 6;
+const CELL_H: i32 = 40;
 const LEVEL_BARS: i32 = 20;
 /// Edge of a square icon key (backlight, light and warmth controls).
 pub const KEY: i32 = 72;
@@ -46,12 +63,17 @@ pub const KEY: i32 = 72;
 pub const CTRL_W: i32 = 130;
 pub const CTRL_H: i32 = 84;
 
+/// What a `symbol_button` shows before its label: a drawn glyph (40 px) or the text "Aa".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Symbol {
+    Glyph(crate::icons::Glyph),
+    Aa,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
     Menu,
     Close,
-    Minus,
-    Plus,
 }
 
 pub struct Ctx<'a> {
@@ -67,6 +89,10 @@ pub struct Ctx<'a> {
     pub hw: &'a mut dyn Hw,
     /// Wi-Fi transfer is installed: the library menu shows its button.
     pub wifi_available: bool,
+    /// The next `present_screen` is a full (flashing) refresh instead of a partial one: set
+    /// for the first screen at launch and for the redraw after waking, which replace a screen
+    /// (Kobo's, or the dark sleep poster) that a partial update would leave ghosts of.
+    pub flash_next: bool,
 }
 
 /// What the status line shows: "HH:MM \u{b7} NN%", with a charging marker before the percentage.
@@ -100,6 +126,13 @@ impl Ctx<'_> {
         self.present(r, mode);
     }
 
+    /// Present a whole new screen (a view opening, closing or being redrawn): a partial
+    /// update with no flash, or a full refresh when `flash_next` is set.
+    pub fn present_screen(&mut self) {
+        let mode = if std::mem::take(&mut self.flash_next) { Refresh::Full } else { Refresh::Page };
+        self.present_all(mode);
+    }
+
     pub fn clear(&mut self) {
         let (w, h) = (self.w(), self.h());
         self.canvas.fill_rect(0, 0, w, h, WHITE);
@@ -108,6 +141,11 @@ impl Ctx<'_> {
     /// Draw text with its baseline at `baseline`, left edge at `x`.
     pub fn text(&mut self, face: Face, px: f32, x: f32, baseline: i32, s: &str) -> f32 {
         self.canvas.draw_text(&self.fonts, face, px, x, baseline, s, BLACK)
+    }
+
+    /// `text` in grey `v` instead of black.
+    pub fn text_grey(&mut self, face: Face, px: f32, x: f32, baseline: i32, s: &str, v: u8) -> f32 {
+        self.canvas.draw_text(&self.fonts, face, px, x, baseline, s, v)
     }
 
     /// Draw text horizontally centred in [x, x+w), baseline given.
@@ -124,46 +162,70 @@ impl Ctx<'_> {
 
     /// Height of every button box: set by the 40px text size only.
     fn box_h(&self) -> i32 {
-        (self.fonts.ascent(Face::Regular, BUTTON_PX) + Self::descent(BUTTON_PX)).round() as i32 + 2 * BOX_PAD_V
+        box_height(&self.fonts)
     }
 
-    /// Outline box of `bw` x `box_h()` centred in the rect (or flush right); returns its
-    /// (x, y, w, h) after clearing the whole rect.
-    fn draw_box(&mut self, (x, y, w, h): (i32, i32, i32, i32), bw: i32, flush_right: bool) -> (i32, i32, i32, i32) {
+    /// Flat box at (x, y, w, h): a `fill` rounded face and a `BOX_LINE` outline in `ink` (no
+    /// shadow; a pressed box is shown by its fill, e.g. black). Clears the area the old shadow
+    /// used (x - SHADOW .. x + w, y .. y + h + SHADOW) first, so redrawing is clean.
+    fn raised(&mut self, (x, y, w, h): (i32, i32, i32, i32), _pressed: bool, fill: u8, ink: u8) {
+        self.canvas.fill_rect(x - SHADOW, y, w + SHADOW, h + SHADOW, WHITE);
+        self.canvas.round_rect_fill(x, y, w, h, RADIUS, fill);
+        if fill != BLACK {
+            self.canvas.round_rect_outline(x, y, w, h, BOX_LINE, RADIUS, ink);
+        }
+    }
+
+    /// Raised box of `bw` x `box_h()` centred in the rect (or flush right), after clearing the
+    /// whole rect. The unpressed box is moved up/right just enough that its shadow stays inside the
+    /// rect; the pressed one occupies the shadow's place. Returns the (x, y, w, h) where the box
+    /// is drawn (content goes inside it).
+    fn draw_box(&mut self, r: (i32, i32, i32, i32), bw: i32, flush_right: bool, pressed: bool) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = r;
         self.canvas.fill_rect(x, y, w, h, WHITE);
         let bh = self.box_h();
-        let bx = if flush_right { x + w - bw } else { x + (w - bw) / 2 };
-        let by = y + (h - bh) / 2;
-        self.canvas.round_rect_outline(bx, by, bw, bh, BOX_LINE, RADIUS, BLACK);
+        let mut bx = if flush_right { x + w - bw } else { x + (w - bw) / 2 };
+        let mut by = y + (h - bh) / 2;
+        // Keep the shadow (SHADOW left of and below the box) inside the rect when there is room.
+        bx = bx.max(x + SHADOW).min(x + w - bw).max(x);
+        by = by.min(y + h - bh - SHADOW).max(y);
+        self.raised((bx, by, bw, bh), pressed, WHITE, BLACK);
         (bx, by, bw, bh)
     }
 
     /// Boxed button: the label in a thin outline that hugs it. The text shrinks (40px down to
     /// 28px) until the box fits the rect; the box height depends only on the 40px metrics.
     pub fn button(&mut self, r: (i32, i32, i32, i32), label: &str) {
-        self.draw_button(r, label, false);
+        self.draw_button(r, label, false, false);
+    }
+
+    /// `button` in its pressed state (no shadow, shifted down-left): flash it on tap.
+    #[allow(dead_code)] // used by the screen restyle that follows
+    pub fn button_pressed(&mut self, r: (i32, i32, i32, i32), label: &str) {
+        self.draw_button(r, label, false, true);
     }
 
     /// Like `button`, with the box flush with the right edge of the rect (header buttons).
     pub fn button_right(&mut self, r: (i32, i32, i32, i32), label: &str) {
-        self.draw_button(r, label, true);
+        self.draw_button(r, label, true, false);
     }
 
-    fn draw_button(&mut self, r: (i32, i32, i32, i32), label: &str, flush_right: bool) {
+    /// `button_right` in its pressed state.
+    #[allow(dead_code)] // used by the screen restyle that follows
+    pub fn button_right_pressed(&mut self, r: (i32, i32, i32, i32), label: &str) {
+        self.draw_button(r, label, true, true);
+    }
+
+    fn draw_button(&mut self, r: (i32, i32, i32, i32), label: &str, flush_right: bool, pressed: bool) {
         let mut px = BUTTON_PX;
         while px > BUTTON_MIN_PX && self.fonts.text_width(Face::Regular, px, label) + (2 * BOX_PAD_H) as f32 > (r.2 - 8) as f32 {
             px -= 2.0;
         }
         let tw = self.fonts.text_width(Face::Regular, px, label);
         let bw = (tw.ceil() as i32 + 2 * BOX_PAD_H).min(r.2);
-        let (bx, by, bw, bh) = self.draw_box(r, bw, flush_right);
+        let (bx, by, bw, bh) = self.draw_box(r, bw, flush_right, pressed);
         let base = by + bh / 2 + ((self.fonts.ascent(Face::Regular, px) - Self::descent(px)) / 2.0).round() as i32;
         self.text_centered(Face::Regular, px, bx, bw, base, label);
-    }
-
-    /// Minus or plus button with the sign drawn from rectangles (same size and stroke for both).
-    pub fn sign_button(&mut self, r: (i32, i32, i32, i32), plus: bool) {
-        self.draw_icon_button(r, if plus { Icon::Plus } else { Icon::Minus }, false);
     }
 
     /// Width of the box `icon_button` draws for the header icons.
@@ -174,28 +236,26 @@ impl Ctx<'_> {
     /// Boxed button whose icon is drawn from rectangles, so it looks the same with every font.
     /// Drawn flush with the right edge of the rect.
     pub fn icon_button(&mut self, r: (i32, i32, i32, i32), icon: Icon) {
-        self.draw_icon_button(r, icon, true);
+        self.draw_icon_button(r, icon, true, false);
     }
 
-    fn draw_icon_button(&mut self, r: (i32, i32, i32, i32), icon: Icon, flush_right: bool) {
+    /// `icon_button` in its pressed state.
+    #[allow(dead_code)] // used by the screen restyle that follows
+    pub fn icon_button_pressed(&mut self, r: (i32, i32, i32, i32), icon: Icon) {
+        self.draw_icon_button(r, icon, true, true);
+    }
+
+    fn draw_icon_button(&mut self, r: (i32, i32, i32, i32), icon: Icon, flush_right: bool, pressed: bool) {
         let iw = match icon {
             Icon::Menu | Icon::Close => ICON,
-            Icon::Minus | Icon::Plus => SIGN_W,
         };
-        let (bx, by, bw, bh) = self.draw_box(r, iw + 2 * BOX_PAD_H, flush_right);
+        let (bx, by, bw, bh) = self.draw_box(r, iw + 2 * BOX_PAD_H, flush_right, pressed);
         let ix = bx + (bw - iw) / 2;
         let iy = by + (bh - ICON) / 2;
         match icon {
             Icon::Menu => {
                 for k in 0..3 {
                     self.canvas.fill_rect(ix, iy + 2 + k * 11, ICON, 5, BLACK);
-                }
-            }
-            Icon::Minus | Icon::Plus => {
-                let cy = iy + ICON / 2;
-                self.canvas.fill_rect(ix, cy - SIGN_STROKE / 2, SIGN_W, SIGN_STROKE, BLACK);
-                if icon == Icon::Plus {
-                    self.canvas.fill_rect(ix + (SIGN_W - SIGN_STROKE) / 2, cy - SIGN_W / 2, SIGN_STROKE, SIGN_W, BLACK);
                 }
             }
             Icon::Close => {
@@ -210,47 +270,91 @@ impl Ctx<'_> {
         }
     }
 
-    /// Rising level bar: 20 bars in a box `w` wide and `LEVEL_BAR_H` tall, bottom-aligned, the
-    /// first `level` (0..=20) filled. Unlit (backlight off), the filled bars keep their outline and
-    /// get the dot pattern of `progress_bar` instead of solid black.
-    pub fn level_bar(&mut self, x: i32, y: i32, w: i32, level: u32, lit: bool) {
-        let bottom = y + LEVEL_BAR_H;
-        for i in 0..LEVEL_BARS {
-            let h = 14 + (i as f32 * 46.0 / 19.0).round() as i32;
-            let x0 = x + i * (w + LEVEL_GAP) / LEVEL_BARS;
-            let x1 = x + (i + 1) * (w + LEVEL_GAP) / LEVEL_BARS - LEVEL_GAP;
-            let (bw, by) = (x1 - x0, bottom - h);
-            if (i as u32) < level && lit {
-                self.canvas.round_rect_fill(x0, by, bw, h, 3, BLACK);
-                continue;
+    /// Natural width of the box `symbol_button` draws: padding, symbol, gap, label, padding.
+    #[allow(dead_code)] // used by the screen restyle that follows
+    pub fn symbol_button_width(&self, sym: Symbol, label: &str) -> i32 {
+        symbol_width(&self.fonts, sym, label)
+    }
+
+    /// Raised box hugging a symbol (a 40 px glyph or "Aa" in Bold 38 px) and a Regular 40 px label,
+    /// centred in the rect `r`; same height as `button`. `pressed`: no shadow, shifted down-left.
+    pub fn symbol_button(&mut self, r: (i32, i32, i32, i32), sym: Symbol, label: &str, pressed: bool) {
+        let bw = self.symbol_button_width(sym, label);
+        let (bx, by, _, bh) = self.draw_box(r, bw, false, pressed);
+        let base = by + bh / 2 + ((self.fonts.ascent(Face::Regular, BUTTON_PX) - Self::descent(BUTTON_PX)) / 2.0).round() as i32;
+        let x = (bx + BOX_PAD_H) as f32;
+        let sw = match sym {
+            Symbol::Glyph(g) => {
+                crate::icons::draw(&mut self.canvas, g, bx + BOX_PAD_H, by + (bh - SYMBOL_ICON) / 2, BLACK);
+                SYMBOL_ICON as f32
             }
-            self.canvas.round_rect_outline(x0, by, bw, h, 3, 3, BLACK);
+            Symbol::Aa => self.text(Face::Bold, AA_PX, x, base, "Aa"),
+        };
+        self.text(Face::Regular, BUTTON_PX, x + sw + SYMBOL_GAP as f32, base, label);
+    }
+
+    /// The smaller icon-and-label button ("Go to mark"): a 30 px glyph and a Regular 30 px label in
+    /// a box sized to them (see `compact_width` / `compact_height`), centred in the rect `r` like
+    /// `symbol_button`. Disabled (`enabled` false): grey outline, glyph and label on a white face,
+    /// no shadow, in the same place.
+    pub fn compact_button(&mut self, r: (i32, i32, i32, i32), glyph: crate::icons::Glyph, label: &str, enabled: bool) {
+        let (bw, bh) = (compact_width(&self.fonts, label), compact_height(&self.fonts));
+        let (x, y, w, h) = r;
+        self.canvas.fill_rect(x, y, w, h, WHITE);
+        let bx = (x + (w - bw) / 2).max(x + SHADOW).min(x + w - bw).max(x);
+        let by = (y + (h - bh) / 2).min(y + h - bh - SHADOW).max(y);
+        let ink = if enabled { BLACK } else { DISABLED_GREY };
+        if enabled {
+            self.raised((bx, by, bw, bh), false, WHITE, BLACK);
+        } else {
+            self.canvas.round_rect_outline(bx, by, bw, bh, BOX_LINE, RADIUS, ink);
+        }
+        let base = by + bh / 2 + ((self.fonts.ascent(Face::Regular, COMPACT_PX) - Self::descent(COMPACT_PX)) / 2.0).round() as i32;
+        let gx = bx + COMPACT_PAD_H;
+        crate::icons::draw(&mut self.canvas, glyph, gx, by + (bh - glyph.height()) / 2, ink);
+        self.canvas.draw_text(&self.fonts, Face::Regular, COMPACT_PX, (gx + glyph.size() + COMPACT_GAP) as f32, base, label, ink);
+    }
+
+    /// Card: flat white face with a `CARD_LINE` outline (no shadow). Also whitens the `CARD_SHADOW`
+    /// margin left of and below it, as the old shadow covered that.
+    pub fn card(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        // Clear the margin kept left of and below the card (where its shadow used to be), so no
+        // sliver of the page shows along its edges.
+        self.canvas.fill_rect(x - CARD_SHADOW, y, CARD_SHADOW, h + CARD_SHADOW, WHITE);
+        self.canvas.fill_rect(x, y + h, w, CARD_SHADOW, WHITE);
+        self.canvas.round_rect_fill(x, y, w, h, RADIUS, WHITE);
+        self.canvas.round_rect_outline(x, y, w, h, CARD_LINE, RADIUS, BLACK);
+    }
+
+    /// Row of 20 tappable level cells across `w`, in a `KEY`-tall row at `y`: each cell is its slot
+    /// minus 6 px (3 per side), `CELL_H` tall, vertically centred, 3 px outline. The first `level`
+    /// (0..=20) are solid black, the rest white. (They look the same with the backlight off: only
+    /// the backlight key shows on/off.)
+    pub fn level_cells(&mut self, x: i32, y: i32, w: i32, level: u32) {
+        let cy = y + (KEY - CELL_H) / 2;
+        for i in 0..LEVEL_BARS {
+            let x0 = x + i * w / LEVEL_BARS + CELL_GAP / 2;
+            let x1 = x + (i + 1) * w / LEVEL_BARS - CELL_GAP / 2;
+            let cw = x1 - x0;
+            self.canvas.fill_rect(x0 - CELL_GAP / 2, y, cw + CELL_GAP, KEY, WHITE);
             if (i as u32) < level {
-                // Dots on a 12px grid shared by all bars, clipped to the inside of the outline.
-                let (ix0, iy0, ix1, iy1) = (x0 + 3, by + 3, x1 - 3, bottom - 3);
-                let mut gy = bottom - 6;
-                while gy > iy0 - 4 {
-                    let mut gx = x + 4;
-                    while gx < ix1 {
-                        self.canvas.fill_rect(gx.max(ix0), gy.max(iy0), (gx + 4).min(ix1) - gx.max(ix0), (gy + 4).min(iy1) - gy.max(iy0), BLACK);
-                        gx += 12;
-                    }
-                    gy -= 12;
-                }
+                self.canvas.round_rect_fill(x0, cy, cw, CELL_H, RADIUS, BLACK);
+            } else {
+                self.canvas.round_rect_outline(x0, cy, cw, CELL_H, BOX_LINE, RADIUS, BLACK);
             }
         }
     }
 
-    /// 72px key with an outline and a drawn icon; `filled` = black with a white icon.
+    /// 72px raised key with an outline and a drawn icon. The box is `KEY` square and drawn
+    /// `SHADOW` px right of `x` (so the shadow, which reaches `SHADOW` left of the box, lands on
+    /// `x`); the shadow and the box clear (x, y, KEY + SHADOW, KEY + SHADOW). `filled` = pressed:
+    /// a black box shifted into the shadow's place, no shadow, white icon.
     pub fn icon_key(&mut self, x: i32, y: i32, glyph: crate::icons::Glyph, filled: bool) {
-        self.canvas.fill_rect(x, y, KEY, KEY, WHITE);
-        if filled {
-            self.canvas.round_rect_fill(x, y, KEY, KEY, RADIUS, BLACK);
-        } else {
-            self.canvas.round_rect_outline(x, y, KEY, KEY, BOX_LINE, RADIUS, BLACK);
-        }
+        let bx = x + SHADOW;
+        self.raised((bx, y, KEY, KEY), filled, if filled { BLACK } else { WHITE }, BLACK);
+        let (kx, ky) = (bx, y);
         let s = glyph.size();
-        crate::icons::draw(&mut self.canvas, glyph, x + (KEY - s) / 2, y + (KEY - s) / 2, if filled { WHITE } else { BLACK });
+        crate::icons::draw(&mut self.canvas, glyph, kx + (KEY - s) / 2, ky + (KEY - glyph.height()) / 2, if filled { WHITE } else { BLACK });
     }
 
     /// Progress strip: the done part solid black, the rest a regular pattern of small dots.
@@ -346,6 +450,49 @@ impl Ctx<'_> {
     }
 }
 
+/// The level (0..=20) a tap at `px` gives on `level_cells(x, _, w, ..)` with `current` lit cells:
+/// cell i (0-based) gives i + 1, except the last lit cell (current == i + 1), which steps down to
+/// i. Taps outside the row clamp to the nearest cell.
+pub fn cell_tap_level(x: i32, w: i32, px: i32, current: u32) -> u32 {
+    let n = LEVEL_BARS;
+    let i = ((px - x) * n / w.max(1)).clamp(0, n - 1) as u32;
+    if current == i + 1 {
+        i
+    } else {
+        i + 1
+    }
+}
+
+/// Height of every button box (`Ctx::button` and friends), from the fonts alone.
+pub fn box_height(fonts: &Fonts) -> i32 {
+    (fonts.ascent(Face::Regular, BUTTON_PX) + Ctx::descent(BUTTON_PX)).round() as i32 + 2 * BOX_PAD_V
+}
+
+/// Width of the box `Ctx::symbol_button` draws, from the fonts alone.
+pub fn symbol_width(fonts: &Fonts, sym: Symbol, label: &str) -> i32 {
+    let sw = match sym {
+        Symbol::Glyph(_) => SYMBOL_ICON as f32,
+        Symbol::Aa => fonts.text_width(Face::Bold, AA_PX, "Aa"),
+    };
+    let tw = fonts.text_width(Face::Regular, BUTTON_PX, label);
+    (sw + tw).ceil() as i32 + SYMBOL_GAP + 2 * BOX_PAD_H
+}
+
+/// Width of the box `Ctx::compact_button` draws (a 30 px glyph, the label), from the fonts alone.
+pub fn compact_width(fonts: &Fonts, label: &str) -> i32 {
+    fonts.text_width(Face::Regular, COMPACT_PX, label).ceil() as i32 + crate::icons::Glyph::BookmarkSmall.size() + COMPACT_GAP + 2 * COMPACT_PAD_H
+}
+
+/// Height of the box `Ctx::compact_button` draws.
+pub fn compact_height(fonts: &Fonts) -> i32 {
+    (fonts.ascent(Face::Regular, COMPACT_PX) + Ctx::descent(COMPACT_PX)).round() as i32 + 2 * COMPACT_PAD_V
+}
+
+/// Natural width of the box `Ctx::button` draws for `label` at full size.
+pub fn button_width(fonts: &Fonts, label: &str) -> i32 {
+    fonts.text_width(Face::Regular, BUTTON_PX, label).ceil() as i32 + 2 * BOX_PAD_H
+}
+
 /// Bar level (0..=20) for a light or warmth value 0..=100.
 pub fn level_for(value: u32) -> u32 {
     ((value + 2) / 5).min(20)
@@ -404,7 +551,7 @@ pub struct SleepInfo {
 }
 
 pub trait View {
-    /// Draw and present the first frame (Full refresh).
+    /// Draw and present the first frame (`Ctx::present_screen`).
     fn enter(&mut self, ctx: &mut Ctx);
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action;
     /// Roughly once a minute while idle: if the visible status text changed, redraw
@@ -418,7 +565,7 @@ pub trait View {
     fn sleep_info(&mut self) -> Option<SleepInfo> {
         None
     }
-    /// Draw the current state again after waking (Full refresh).
+    /// Draw the current state again after waking (`sleep` sets `flash_next` first).
     fn redraw(&mut self, ctx: &mut Ctx) {
         self.enter(ctx);
     }
@@ -434,5 +581,118 @@ pub trait View {
     /// Jump to table-of-contents entry `entry` (only the reader implements this).
     fn goto(&mut self, ctx: &mut Ctx, _entry: usize) {
         self.resume(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gfx::{FamilySpec, Src, BUILTIN_NAME};
+    use crate::icons::Glyph;
+
+    #[test]
+    fn cell_taps_step_up_and_down() {
+        // 20 cells across x = 100..1100 (50 px each).
+        assert_eq!(cell_tap_level(100, 1000, 110, 0), 1);
+        assert_eq!(cell_tap_level(100, 1000, 110, 5), 1);
+        assert_eq!(cell_tap_level(100, 1000, 110, 1), 0, "last lit cell steps down");
+        assert_eq!(cell_tap_level(100, 1000, 1090, 3), 20);
+        assert_eq!(cell_tap_level(100, 1000, 1090, 20), 19);
+        assert_eq!(cell_tap_level(100, 1000, 600, 11), 10, "cell 10 is at 600..650, current 11 means it is lit last");
+        assert_eq!(cell_tap_level(100, 1000, 600, 10), 11);
+        // Outside the row clamps.
+        assert_eq!(cell_tap_level(100, 1000, 0, 0), 1);
+        assert_eq!(cell_tap_level(100, 1000, 2000, 0), 20);
+    }
+
+    /// Draws every shared primitive onto a canvas, checks the pixels the design promises, and
+    /// writes it to `$FOLIO_UI_PNG` (when set) for a look.
+    #[test]
+    fn primitives_render() {
+        let dir = std::env::temp_dir().join(format!("folio-ui-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut display = NullDisplay;
+        let mut hw = crate::hw::fake::FakeHw::new();
+        let fonts = Fonts::new(vec![FamilySpec { name: BUILTIN_NAME.to_string(), src: Src::Builtin }], BUILTIN_NAME).unwrap();
+        let mut ctx = Ctx {
+            display: &mut display,
+            canvas: Canvas::new(1072, 900, WHITE),
+            fonts,
+            state: State::load(&dir),
+            covers: crate::covers::Covers::load(&dir),
+            marks: crate::marks::Marks::load(&dir),
+            settings: Settings::load(&dir),
+            root: dir.clone(),
+            state_dir: dir.clone(),
+            hw: &mut hw,
+            wifi_available: false,
+            flash_next: true,
+        };
+        let px = |ctx: &Ctx, x: i32, y: i32| ctx.canvas.data[(y as u32 * ctx.canvas.w + x as u32) as usize];
+
+        // Label button: shadow below-left of the box, pressed state has none.
+        ctx.button((60, 40, 300, 100), "Done");
+        let (mut bx, mut by) = (0, 0);
+        'f: for y in 40..140 {
+            for x in 60..360 {
+                if px(&ctx, x, y) == BLACK {
+                    (bx, by) = (x, y);
+                    break 'f;
+                }
+            }
+        }
+        assert!(bx >= 60 + SHADOW && by >= 40, "box starts at {bx},{by}");
+        let bh = ctx.box_h();
+        // Flat: nothing below the box's bottom outline, pressed or not.
+        assert_eq!(px(&ctx, bx + 20, by + bh + SHADOW - 2), WHITE, "no shadow below the box");
+        ctx.button_pressed((60, 40, 300, 100), "Done");
+        assert_eq!(px(&ctx, bx + 20, by + bh + SHADOW - 2), WHITE, "pressed box stays in place");
+        ctx.button((60, 40, 300, 100), "Done");
+
+        ctx.symbol_button((420, 40, 400, 100), Symbol::Aa, "Text", false);
+        ctx.symbol_button((420, 160, 400, 100), Symbol::Glyph(Glyph::Shelf), "Library", false);
+        ctx.symbol_button((420, 280, 400, 100), Symbol::Glyph(Glyph::List), "Index", true);
+        ctx.symbol_button((420, 400, 400, 100), Symbol::Glyph(Glyph::Book), "Cover", false);
+        assert!(ctx.symbol_button_width(Symbol::Glyph(Glyph::Book), "Cover") < 400);
+
+        ctx.card(60, 200, 300, 260);
+        assert_eq!(px(&ctx, 60 - CARD_SHADOW + 30, 200 + 260 + CARD_SHADOW - 2), WHITE, "no card shadow");
+        assert_eq!(px(&ctx, 200, 300), WHITE);
+
+        ctx.icon_key(60, 560, Glyph::BulbOff, false);
+        ctx.icon_key(200, 560, Glyph::BulbOn, true);
+        ctx.icon_button((340, 560, 120, 90), Icon::Close);
+        ctx.icon_button((500, 560, 120, 90), Icon::Menu);
+
+        ctx.level_cells(60, 700, 950, 8);
+        // Cell 0 lit is solid, cell 19 is empty (white inside).
+        assert_eq!(px(&ctx, 60 + 20, 700 + KEY / 2), BLACK);
+        assert_eq!(px(&ctx, 60 + 950 - 25, 700 + KEY / 2), WHITE);
+
+        // Glyphs, black and white on black.
+        let mut x = 650;
+        for g in Glyph::ALL {
+            crate::icons::draw(&mut ctx.canvas, g, x, 40, BLACK);
+            x += 55;
+        }
+        ctx.canvas.fill_rect(650, 120, 100, 50, BLACK);
+        crate::icons::draw(&mut ctx.canvas, Glyph::BatteryEmpty, 660, 136, WHITE);
+
+        if let Ok(out) = std::env::var("FOLIO_UI_PNG") {
+            let f = std::fs::File::create(out).unwrap();
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(f), ctx.canvas.w, ctx.canvas.h);
+            enc.set_color(png::ColorType::Grayscale);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&ctx.canvas.data).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    struct NullDisplay;
+    impl Display for NullDisplay {
+        fn size(&self) -> (u32, u32) {
+            (1072, 1448)
+        }
+        fn present(&mut self, _c: &Canvas, _r: Rect, _m: Refresh) {}
     }
 }

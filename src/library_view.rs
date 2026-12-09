@@ -51,7 +51,7 @@ fn show_scanning(ctx: &mut Ctx, new: usize) {
     ctx.text_centered(Face::Bold, 52.0, 0, w, h / 2 - 20, "Scanning library\u{2026}");
     let msg = format!("Reading {new} new or changed book{}", if new == 1 { "" } else { "s" });
     ctx.text_centered(Face::Regular, 32.0, 0, w, h / 2 + 40, &msg);
-    ctx.present_all(Refresh::Full);
+    ctx.present_screen();
 }
 
 impl LibraryView {
@@ -166,7 +166,7 @@ impl LibraryView {
             let base = EXIT_Y + EXIT_H / 2 + (ctx.fonts.ascent(Face::Bold, 44.0) * 0.35) as i32;
             ctx.text(Face::Bold, 44.0, MARGIN as f32, base, "Library");
             ctx.icon_button(menu::icon_rect(w), Icon::Menu);
-            menu::draw_status(ctx, Kind::Library, &st);
+            menu::draw_status(ctx, Kind::Library, false, &st);
             ctx.canvas.hline(MARGIN, HEADER_H - 6, w - 2 * MARGIN, 2, BLACK);
         }
         self.draw_body(ctx);
@@ -246,13 +246,8 @@ impl LibraryView {
     fn set_menu(&mut self, ctx: &mut Ctx, on: bool) {
         self.menu = on;
         self.render(ctx);
-        let r = menu::Layout::new(ctx, Kind::Library).rect(ctx.w());
+        let r = menu::Layout::new(ctx, Kind::Library).rect();
         ctx.present(r, Refresh::Page);
-    }
-
-    fn adjust(&mut self, ctx: &mut Ctx, warmth: bool, up: bool) -> Action {
-        menu::adjust(ctx, Kind::Library, warmth, up);
-        Action::None
     }
 
     fn next(&mut self, ctx: &mut Ctx) {
@@ -270,7 +265,7 @@ impl View for LibraryView {
     fn enter(&mut self, ctx: &mut Ctx) {
         self.menu = false;
         self.render(ctx);
-        ctx.present_all(Refresh::Full);
+        ctx.present_screen();
     }
 
     fn tick(&mut self, ctx: &mut Ctx) -> bool {
@@ -278,7 +273,7 @@ impl View for LibraryView {
         if self.shown.as_ref() == Some(&st) {
             return false;
         }
-        let a = menu::draw_status(ctx, Kind::Library, &st);
+        let a = menu::draw_status(ctx, Kind::Library, self.menu, &st);
         self.shown = Some(st);
         ctx.present(a, Refresh::Page);
         true
@@ -307,21 +302,29 @@ impl View for LibraryView {
                 if self.menu {
                     let lay = menu::Layout::new(ctx, Kind::Library);
                     let buttons = menu::library_buttons(ctx.wifi_available);
-                    return match menu::hit_test(&lay, ctx.w(), x, y) {
+                    return match menu::hit_test(&lay, x, y, menu::levels(ctx)) {
                         Hit::Power => {
                             menu::toggle_backlight(ctx, Kind::Library);
                             Action::None
                         }
-                        Hit::LightDown => self.adjust(ctx, false, false),
-                        Hit::LightUp => self.adjust(ctx, false, true),
-                        Hit::WarmDown => self.adjust(ctx, true, false),
-                        Hit::WarmUp => self.adjust(ctx, true, true),
+                        Hit::Flush => {
+                            ctx.present_all(Refresh::Full);
+                            Action::None
+                        }
+                        Hit::Light(l) => {
+                            menu::set_level(ctx, Kind::Library, false, l);
+                            Action::None
+                        }
+                        Hit::Warm(l) => {
+                            menu::set_level(ctx, Kind::Library, true, l);
+                            Action::None
+                        }
                         Hit::Button(i) => buttons.get(i).map_or(Action::None, |b| b.action()),
                         Hit::Close | Hit::Outside => {
                             self.set_menu(ctx, false);
                             Action::None
                         }
-                        Hit::Inside => Action::None,
+                        Hit::Inside | Hit::GoToMark => Action::None,
                     };
                 }
                 if hit(menu::icon_rect(ctx.w()), x, y) {

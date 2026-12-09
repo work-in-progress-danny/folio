@@ -4,7 +4,7 @@ use crate::display::{Rect, Refresh};
 use crate::gfx::Face;
 use crate::input::Event;
 use crate::ui::*;
-use crate::usb_view::{btn_rect, draw_wrapped};
+use crate::usb_view::{body_bottom, centre_base, stack_rect, text_screen, raised_label};
 use crate::wifi_server::Shared;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -12,8 +12,16 @@ use std::sync::Arc;
 /// Seconds without an HTTP request after which the session ends by itself.
 pub const IDLE_LIMIT_SECS: u64 = 600;
 
-const URL_Y: i32 = 560;
-const STATUS_Y: i32 = 670;
+const INTRO: &str = "On a phone or computer on the same Wi-Fi network, open:";
+const NOTE: &str = "Wi-Fi turns off after 10 minutes without activity.";
+/// Address block: padding above and below the 60px line, and the rule thickness.
+const URL_PAD: i32 = 30;
+const URL_LINE: i32 = 69;
+const RULE: i32 = 2;
+const GAP: i32 = 34;
+const STATUS_PX: f32 = 36.0;
+const STATUS_LINE: i32 = 42;
+const NOTE_PX: f32 = 28.0;
 
 /// "No books received yet" or "3 books received \u{b7} 1 removed".
 pub fn status_text(received: u32, removed: u32) -> String {
@@ -42,53 +50,66 @@ pub struct WifiView {
     shared: Arc<Shared>,
     /// Counters as last drawn.
     shown: (u32, u32),
+    /// Top of the received-count line (set when the screen is drawn).
+    status_top: i32,
 }
 
 impl WifiView {
     pub fn new(url: String, shared: Arc<Shared>) -> WifiView {
-        WifiView { url, shared, shown: (0, 0) }
+        WifiView { url, shared, shown: (0, 0), status_top: 0 }
     }
 
     fn counters(&self) -> (u32, u32) {
         (self.shared.received.load(Ordering::Relaxed), self.shared.removed.load(Ordering::Relaxed))
     }
 
-    fn done_rect(w: i32) -> (i32, i32, i32, i32) {
-        btn_rect(w, 1100)
+    fn done_rect(w: i32, h: i32) -> (i32, i32, i32, i32) {
+        stack_rect(w, h, 0, 1)
     }
 
     /// Clear and draw the status line; returns its area.
     fn draw_status_line(&mut self, ctx: &mut Ctx) -> Rect {
         let w = ctx.w();
         self.shown = self.counters();
-        ctx.canvas.fill_rect(0, STATUS_Y - 44, w, 64, WHITE);
-        ctx.text_centered(Face::Regular, 34.0, 0, w, STATUS_Y, &status_text(self.shown.0, self.shown.1));
-        Rect { x: 0, y: (STATUS_Y - 44) as u32, w: w as u32, h: 64 }
+        let top = self.status_top;
+        ctx.canvas.fill_rect(0, top - 4, w, STATUS_LINE + 8, WHITE);
+        let base = centre_base(ctx, Face::Regular, STATUS_PX, top + STATUS_LINE / 2);
+        ctx.text(Face::Regular, STATUS_PX, MARGIN as f32, base, &status_text(self.shown.0, self.shown.1));
+        Rect { x: 0, y: (top - 4) as u32, w: w as u32, h: (STATUS_LINE + 8) as u32 }
     }
 }
 
 impl View for WifiView {
     fn enter(&mut self, ctx: &mut Ctx) {
         ctx.clear();
-        let w = ctx.w();
-        ctx.text_centered(Face::Bold, 56.0, 0, w, 300, "Wi-Fi transfer");
-        draw_wrapped(ctx, 34.0, "On a phone or computer on the same Wi-Fi network, open:", 400, 48, true);
+        let (w, h) = (ctx.w(), ctx.h());
+        let done = Self::done_rect(w, h);
+        text_screen(ctx, crate::icons::Glyph::Wifi, "Wi-Fi transfer", INTRO, done.1 - 30);
+        // The address between two rules, centred, shrinking to fit.
+        let top = body_bottom(ctx, INTRO) + GAP;
         let mut px = 60.0;
         while px > 30.0 && ctx.fonts.text_width(Face::Bold, px, &self.url) > (w - 2 * MARGIN) as f32 {
             px -= 2.0;
         }
-        ctx.text_centered(Face::Bold, px, 0, w, URL_Y, &self.url);
+        let block = RULE + URL_PAD + URL_LINE + URL_PAD + RULE;
+        ctx.canvas.fill_rect(MARGIN, top, w - 2 * MARGIN, RULE, BLACK);
+        ctx.canvas.fill_rect(MARGIN, top + block - RULE, w - 2 * MARGIN, RULE, BLACK);
+        let base = centre_base(ctx, Face::Bold, px, top + block / 2);
+        ctx.text_centered(Face::Bold, px, 0, w, base, &self.url);
+        self.status_top = top + block + GAP;
         self.draw_status_line(ctx);
-        draw_wrapped(ctx, 28.0, "Wi-Fi turns off after 10 minutes without activity.", 760, 40, true);
-        ctx.button(Self::done_rect(w), "Done");
-        ctx.present_all(Refresh::Full);
+        let note_top = self.status_top + STATUS_LINE + GAP;
+        let base = centre_base(ctx, Face::Regular, NOTE_PX, note_top + 20);
+        ctx.text(Face::Regular, NOTE_PX, MARGIN as f32, base, NOTE);
+        raised_label(ctx, done, 40.0, "Done");
+        ctx.present_screen();
     }
 
     fn event(&mut self, ev: Event, ctx: &mut Ctx) -> Action {
         match ev {
             // Quit means the input is gone; stop the session properly before exiting.
             Event::Quit => Action::WifiDone,
-            Event::Tap { x, y } if hit(Self::done_rect(ctx.w()), x, y) => Action::WifiDone,
+            Event::Tap { x, y } if hit(Self::done_rect(ctx.w(), ctx.h()), x, y) => Action::WifiDone,
             Event::Tick => {
                 if self.shared.idle_secs() >= IDLE_LIMIT_SECS {
                     return Action::WifiDone;

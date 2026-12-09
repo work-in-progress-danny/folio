@@ -210,13 +210,24 @@ mod tests {
 
     // Button centres (1072x1448): "Try anyway" / "Back" of the no-cable prompt, Disconnect, and
     // the failure "Back". The Library menu's USB button comes from the menu layout.
-    const TRANSFER: &str = "tap:536,700";
-    const CHARGE: &str = "tap:536,900";
-    const DISCONNECT: &str = "tap:536,850";
-    const BACK: &str = "tap:536,1150";
+    const TRANSFER: &str = "tap:536,1077";
+    const CHARGE: &str = "tap:536,1243";
+    const DISCONNECT: &str = "tap:536,1243";
+    const BACK: &str = "tap:536,1243";
     // On the "Disconnect without ejecting?" screen: Back and Disconnect anyway.
-    const KEEP: &str = "tap:536,875";
-    const ANYWAY: &str = "tap:536,1075";
+    const KEEP: &str = "tap:536,1077";
+    const ANYWAY: &str = "tap:536,1243";
+
+    #[test]
+    fn button_constants_are_the_centres_of_the_drawn_buttons() {
+        use crate::usb_view::tap_stack as at;
+        assert_eq!(TRANSFER, at(0, 2));
+        assert_eq!(CHARGE, at(1, 2));
+        assert_eq!(DISCONNECT, at(0, 1));
+        assert_eq!(BACK, at(0, 1));
+        assert_eq!(KEEP, at(0, 2));
+        assert_eq!(ANYWAY, at(1, 2));
+    }
 
     fn usb_btn() -> String {
         crate::menu::tap_button(true, crate::menu::LibButton::Usb)

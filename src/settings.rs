@@ -161,11 +161,13 @@ impl Settings {
         }
     }
 
+    #[cfg(test)] // only the tests step the light now; the menus set a level
     pub fn change_light(&mut self, up: bool) {
         let v = if up { self.light + LIGHT_STEP } else { self.light.saturating_sub(LIGHT_STEP) };
         self.light = v.min(100);
     }
 
+    #[cfg(test)]
     pub fn change_warmth(&mut self, up: bool) {
         let v = if up { self.warmth + LIGHT_STEP } else { self.warmth.saturating_sub(LIGHT_STEP) };
         self.warmth = v.min(100);

@@ -6,14 +6,22 @@ use crate::covers::Choice;
 use crate::display::Refresh;
 use crate::gfx::Face;
 use crate::input::Event;
-use crate::power::{draw_cover_art, PICKER_BAR_H};
+use crate::power::draw_cover_art;
+use crate::usb_view::{centre_base, raised_label};
 use crate::ui::*;
 
-const BTN_W: i32 = 110;
-const BTN_H: i32 = 110;
-const GAP: i32 = 16;
-const SHUFFLE_W: i32 = 200;
-const DONE_W: i32 = 170;
+/// Height of the control bar and its top rule.
+const BAR_H: i32 = crate::power::PICKER_BAR_H;
+const RULE: i32 = 3;
+/// Square arrow boxes, the other boxes' height, gaps, margins (the left one leaves room for the shadow).
+const ARROW: i32 = 76;
+const BOX_H: i32 = 74;
+const GAP: i32 = 24;
+const LEFT: i32 = 54;
+const RIGHT: i32 = 48;
+/// Padding plus outline either side of a label in Shuffle / Done.
+const LABEL_PAD: i32 = 25;
+const LABEL_PX: f32 = 40.0;
 
 pub struct CoverView {
     key: String,
@@ -36,14 +44,20 @@ struct Bar {
     y: i32,
 }
 
-fn bar(w: i32, h: i32) -> Bar {
-    let y = h - PICKER_BAR_H;
-    let ry = y + (PICKER_BAR_H - BTN_H) / 2;
-    let done = (w - MARGIN / 2 - DONE_W, ry, DONE_W, BTN_H);
-    let shuffle = (done.0 - GAP - SHUFFLE_W, ry, SHUFFLE_W, BTN_H);
-    let next = (shuffle.0 - GAP - BTN_W, ry, BTN_W, BTN_H);
-    let prev = (MARGIN / 2, ry, BTN_W, BTN_H);
-    Bar { prev, next, shuffle, done, name: (prev.0 + prev.2, next.0), y }
+fn bar(ctx: &Ctx) -> Bar {
+    bar_for(&ctx.fonts, ctx.w(), ctx.h())
+}
+
+fn bar_for(fonts: &crate::gfx::Fonts, w: i32, h: i32) -> Bar {
+    let y = h - BAR_H;
+    let mid = y + RULE + (BAR_H - RULE) / 2;
+    let label_w = |s: &str| fonts.text_width(Face::Regular, LABEL_PX, s).ceil() as i32 + 2 * LABEL_PAD;
+    let (sw, dw) = (label_w("Shuffle"), label_w("Done"));
+    let done = (w - RIGHT - dw, mid - BOX_H / 2, dw, BOX_H);
+    let shuffle = (done.0 - GAP - sw, done.1, sw, BOX_H);
+    let next = (shuffle.0 - GAP - ARROW, mid - ARROW / 2, ARROW, ARROW);
+    let prev = (LEFT, next.1, ARROW, ARROW);
+    Bar { prev, next, shuffle, done, name: (prev.0 + prev.2 + GAP, next.0 - GAP), y }
 }
 
 impl CoverView {
@@ -61,20 +75,24 @@ impl CoverView {
 
     fn render(&self, ctx: &mut Ctx) {
         ctx.clear();
-        let (w, h) = (ctx.w(), ctx.h());
+        let w = ctx.w();
         draw_cover_art(ctx, &self.info(), false);
-        let b = bar(w, h);
-        ctx.canvas.fill_rect(0, b.y, w, PICKER_BAR_H, WHITE);
-        ctx.canvas.hline(0, b.y, w, 2, BLACK);
-        ctx.button(b.prev, "\u{2039}");
-        ctx.button(b.next, "\u{203a}");
-        ctx.button(b.shuffle, "Shuffle");
-        ctx.button(b.done, "Done");
+        let b = bar(ctx);
+        ctx.canvas.fill_rect(0, b.y, w, BAR_H, WHITE);
+        ctx.canvas.fill_rect(0, b.y, w, RULE, BLACK);
+        raised_label(ctx, b.prev, 48.0, "\u{2039}");
+        raised_label(ctx, b.next, 48.0, "\u{203a}");
+        raised_label(ctx, b.shuffle, LABEL_PX, "Shuffle");
+        raised_label(ctx, b.done, LABEL_PX, "Done");
+        // Style name over "N of 23", left-aligned in the space between the arrows.
         let (x0, x1) = b.name;
-        let name = ctx.truncate(Face::Bold, 34.0, self.style.name(), (x1 - x0 - 16) as f32);
-        ctx.text_centered(Face::Bold, 34.0, x0, x1 - x0, b.y + 58, &name);
+        let name = ctx.truncate(Face::Bold, 34.0, self.style.name(), (x1 - x0) as f32);
+        let mid = b.y + RULE + (BAR_H - RULE) / 2;
+        let base = centre_base(ctx, Face::Bold, 34.0, mid - 20);
+        ctx.text(Face::Bold, 34.0, x0 as f32, base, &name);
         let n = format!("{} of {}", self.style.index() + 1, Style::ALL.len());
-        ctx.text_centered(Face::Regular, 26.0, x0, x1 - x0, b.y + 100, &n);
+        let base = centre_base(ctx, Face::Regular, 28.0, mid + 20);
+        ctx.text(Face::Regular, 28.0, x0 as f32, base, &n);
     }
 
     fn redraw(&mut self, ctx: &mut Ctx) {
@@ -94,12 +112,12 @@ impl CoverView {
 impl View for CoverView {
     fn enter(&mut self, ctx: &mut Ctx) {
         self.render(ctx);
-        ctx.present_all(Refresh::Full);
+        ctx.present_screen();
     }
 
     fn resume(&mut self, ctx: &mut Ctx) {
         self.render(ctx);
-        ctx.present_all(Refresh::Full);
+        ctx.present_screen();
     }
 
     fn sleep_info(&mut self) -> Option<SleepInfo> {
@@ -119,15 +137,17 @@ impl View for CoverView {
                 Action::None
             }
             Event::Tap { x, y } => {
-                let b = bar(ctx.w(), ctx.h());
-                if hit(b.prev, x, y) {
+                let b = bar(ctx);
+                // Touch targets: the face grown by half the gap on every side.
+                let t = |r: (i32, i32, i32, i32)| hit((r.0 - GAP / 2, r.1 - GAP / 2, r.2 + GAP, r.3 + GAP), x, y);
+                if t(b.prev) {
                     self.step(ctx, -1);
-                } else if hit(b.next, x, y) {
+                } else if t(b.next) {
                     self.step(ctx, 1);
-                } else if hit(b.shuffle, x, y) {
+                } else if t(b.shuffle) {
                     self.variation += 1;
                     self.redraw(ctx);
-                } else if hit(b.done, x, y) {
+                } else if t(b.done) {
                     ctx.covers.set(&self.key, Choice { style: self.style, variation: self.variation });
                     return Action::CloseCover;
                 }
@@ -135,4 +155,14 @@ impl View for CoverView {
             }
         }
     }
+}
+
+/// Script tokens that tap the centre of the picker's Next arrow (`done`: its Done button) on the
+/// test hardware (1072x1448).
+#[cfg(test)]
+pub(crate) fn tap_bar(done: bool) -> String {
+    let fonts = crate::gfx::Fonts::new(crate::gfx::discover(std::path::Path::new("/nonexistent")), crate::gfx::BUILTIN_NAME).unwrap();
+    let b = bar_for(&fonts, 1072, 1448);
+    let (x, y, w, h) = if done { b.done } else { b.next };
+    format!("tap:{},{}", x + w / 2, y + h / 2)
 }
