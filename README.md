@@ -10,11 +10,11 @@ putting it on a device you care about.
 
 | Library | Library menu | Reader |
 | :---: | :---: | :---: |
-| <img src="docs/screenshots/library.png" width="260" alt="Library screen with a Continue reading card, recent books and the full list by author"> | <img src="docs/screenshots/library-menu.png" width="260" alt="Library menu with the backlight key, light and warmth bars, and Aa Text and USB buttons"> | <img src="docs/screenshots/reader.png" width="260" alt="A page of Pride and Prejudice in the reader"> |
+| <img src="docs/screenshots/library.png" width="260" alt="Library screen with a Continue reading card, recent books and the full list by author"> | <img src="docs/screenshots/library-menu.png" width="260" alt="Library menu with Aa Text, USB and Wi-Fi buttons above the backlight and refresh keys and the light and warmth cells"> | <img src="docs/screenshots/reader.png" width="260" alt="A page of Pride and Prejudice in the reader"> |
 | **Reader menu** | **Backlight off** | **Contents** |
-| <img src="docs/screenshots/reader-menu.png" width="260" alt="Reader menu: navigation buttons, title and progress at the top, backlight key and light and warmth bars at the bottom, with the page between"> | <img src="docs/screenshots/reader-menu-backlight-off.png" width="260" alt="Reader menu with the backlight switched off: the key reads Off and the light bars are dotted"> | <img src="docs/screenshots/contents.png" width="260" alt="Table of contents with the current chapter marked"> |
+| <img src="docs/screenshots/reader-menu.png" width="260" alt="Reader menu: title, progress and Library, Index, Text and Cover buttons at the top; Go to mark, the backlight and refresh keys and the light and warmth cells at the bottom, with the page between"> | <img src="docs/screenshots/reader-menu-backlight-off.png" width="260" alt="Reader menu with the backlight switched off: the bulb key is white and unlit"> | <img src="docs/screenshots/contents.png" width="260" alt="Table of contents with the current chapter marked"> |
 | **Text settings** | **Sleep screen, book open** | **Sleep screen, no book** |
-| <img src="docs/screenshots/settings.png" width="260" alt="Text settings with size, spacing, auto sleep and a font list"> | <img src="docs/screenshots/sleep.png" width="260" alt="Sleep screen with generated ASCII art and the book title"> | <img src="docs/screenshots/sleep-poster.png" width="260" alt="Sleep screen with a pixel-art poster of Diogenes from The School of Athens and the FOLIO title"> |
+| <img src="docs/screenshots/settings.png" width="260" alt="Text settings with size, spacing, auto sleep and a font list"> | <img src="docs/screenshots/sleep.png" width="260" alt="Sleep screen with generated ASCII art, the book title and a Sleeping status box"> | <img src="docs/screenshots/sleep-poster.png" width="260" alt="Sleep screen with a pixel-art poster of a classical painting, the FOLIO title and a Sleeping status box"> |
 
 Screenshots are rendered on a computer with `--png` at the device's
 1072×1448 resolution, using public-domain books from Project Gutenberg.
@@ -31,8 +31,9 @@ Screenshots are rendered on a computer with `--png` at the device's
 - **Text settings.** Font family, size, line spacing. Nine font families ship
   with it, plus one built into the binary.
 - **Frontlight.** Brightness, and warmth on hardware that has it, set with
-  twenty tappable bars each. A backlight key switches the light off and on
-  without losing the levels.
+  twenty tappable cells each. A backlight key switches the light off and on
+  without losing the levels, and a refresh key beside it gives the screen a
+  full refresh to clear ghosting.
 - **Sleep.** A short press of the power button, the sleep cover, or an idle
   timeout suspend the device. Holding the power button for two seconds powers
   it off; after three hours asleep it powers off by itself. With no book open, the
@@ -163,13 +164,15 @@ by itself after a long sleep.
 | Tap the top strip of the screen | Open the menu |
 | Tap below the open menu, or swipe up or down | Close the menu |
 
-The menu has two panels with the page between them. The top one shows
-**‹ Library**, **Contents**, **Aa Text** and **Cover** (choose the
-sleep-screen art for this book), the book title, the current chapter, page and
-percentage. The bottom one has the frontlight controls: a key that switches the
-backlight on or off (the light and warmth levels are kept), and bars for light
-and, where the hardware has it, warmth. Tapping the page between the panels
-closes the menu.
+The menu has two cards with the page between them. The top one shows the
+book title, the current chapter, page and percentage above **Library**,
+**Index**, **Aa Text** and **Cover** (choose the sleep-screen art for this
+book). The bottom one has **Go to mark** (greyed out until you mark a word) and
+the display controls: a key that switches the backlight on or off (the light
+and warmth levels are kept), a refresh key that clears ghosting with a full
+refresh, and a row of twenty cells for light and, where the hardware has it,
+warmth. Tapping the last lit cell steps the level down by one. Tapping the page
+between the cards closes the menu.
 
 ### Text settings
 
