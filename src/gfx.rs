@@ -1,8 +1,9 @@
 //! 8-bit grayscale canvas, font family and glyph cache.
 
-use fontdue::{Font, FontSettings, Metrics};
+use ab_glyph::{point, Font, FontArc, Glyph as AbGlyph, PxScale, ScaleFont};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -62,19 +63,19 @@ fn style_file(dir: &Path, style: &str) -> Option<PathBuf> {
     ["ttf", "otf", "TTF", "OTF"].iter().map(|e| dir.join(format!("{style}.{e}"))).find(|p| p.is_file())
 }
 
-fn load_file(p: &Path) -> Result<Font, String> {
+fn load_file(p: &Path) -> Result<FontArc, String> {
     let bytes = std::fs::read(p).map_err(|e| format!("read {}: {e}", p.display()))?;
-    Font::from_bytes(bytes, FontSettings::default()).map_err(|e| format!("{}: {e}", p.display()))
+    FontArc::try_from_vec(bytes).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-fn builtin_font(style: usize) -> Result<Font, String> {
+fn builtin_font(style: usize) -> Result<FontArc, String> {
     let bytes: &[u8] = match style {
         0 => include_bytes!("../assets/fonts/libertinus/Regular.ttf"),
         1 => include_bytes!("../assets/fonts/libertinus/Italic.ttf"),
         2 => include_bytes!("../assets/fonts/libertinus/Bold.ttf"),
         _ => include_bytes!("../assets/fonts/libertinus/BoldItalic.ttf"),
     };
-    Font::from_bytes(bytes, FontSettings::default()).map_err(|e| e.to_string())
+    FontArc::try_from_slice(bytes).map_err(|e| e.to_string())
 }
 
 /// The built-in family plus every subdirectory of `dir` that has all four style files.
@@ -100,13 +101,15 @@ pub fn discover(dir: &Path) -> Vec<FamilySpec> {
 
 /// The four faces of one family. The same family is used for book text and UI.
 pub struct FontFamily {
-    fonts: [Font; 4],
+    fonts: [FontArc; 4],
 }
 
 impl FontFamily {
-    pub fn load(src: &Src) -> Result<FontFamily, String> {
-        let one = |i: usize| -> Result<Font, String> {
+    /// Load the four faces; the built-in family's Regular is `builtin`, shared rather than read again.
+    fn load(src: &Src, builtin: &FontArc) -> Result<FontFamily, String> {
+        let one = |i: usize| -> Result<FontArc, String> {
             match src {
+                Src::Builtin if i == 0 => Ok(builtin.clone()),
                 Src::Builtin => builtin_font(i),
                 Src::Dir(d) => {
                     let p = style_file(d, STYLES[i]).ok_or_else(|| format!("{}: no {} font file", d.display(), STYLES[i]))?;
@@ -118,12 +121,66 @@ impl FontFamily {
     }
 }
 
+/// A rasterised glyph. `left` and `top` are relative to the pen position on the baseline
+/// (`top` is negative above the baseline); `bitmap` is `width * height` coverage values.
 struct Glyph {
-    m: Metrics,
+    adv: f32,
+    left: i32,
+    top: i32,
+    width: usize,
+    height: usize,
     bitmap: Vec<u8>,
 }
 
 type Key = (usize, char, u32);
+
+/// Small Fx-style hasher: the cache keys are a few small integers, so SipHash is wasted effort.
+#[derive(Default)]
+struct FxHasher(usize);
+
+#[cfg(target_pointer_width = "64")]
+const FX_K: usize = 0x517c_c1b7_2722_0a95;
+#[cfg(not(target_pointer_width = "64"))]
+const FX_K: usize = 0x9e37_79b9;
+
+impl FxHasher {
+    #[inline]
+    fn add(&mut self, w: usize) {
+        self.0 = (self.0.rotate_left(5) ^ w).wrapping_mul(FX_K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(b as usize);
+        }
+    }
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(i as usize);
+    }
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i as usize);
+    }
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i);
+    }
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 as u64
+    }
+}
+
+type FxMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
+
+/// Scale for `px` as the em size in pixels (ab_glyph scales by the ascent+descent height).
+fn scaled(font: &FontArc, px: f32) -> ab_glyph::PxScaleFont<&FontArc> {
+    font.as_scaled(PxScale::from(px * font.height_unscaled() / font.units_per_em().unwrap_or(1000.0)))
+}
 
 /// Active font family, the catalog of installable families, and caches of rasterised
 /// glyphs and advance widths. Only the active family's four faces, the built-in Regular
@@ -132,11 +189,11 @@ type Key = (usize, char, u32);
 pub struct Fonts {
     family: FontFamily,
     active: String,
-    builtin: Font,
+    builtin: FontArc,
     catalog: Vec<FamilySpec>,
-    samples: Vec<Option<Font>>,
-    glyphs: RefCell<HashMap<Key, Rc<Glyph>>>,
-    advances: RefCell<HashMap<Key, f32>>,
+    samples: Vec<Option<FontArc>>,
+    glyphs: RefCell<FxMap<Key, Rc<Glyph>>>,
+    advances: RefCell<FxMap<Key, f32>>,
 }
 
 /// Characters that the fonts render poorly are mapped to simple ones.
@@ -152,15 +209,15 @@ impl Fonts {
     /// built-in family is the fallback.
     pub fn new(catalog: Vec<FamilySpec>, want: &str) -> Result<Fonts, String> {
         let builtin = builtin_font(0)?;
-        let fallback = FontFamily::load(&Src::Builtin)?;
+        let fallback = FontFamily::load(&Src::Builtin, &builtin)?;
         let mut f = Fonts {
             family: fallback,
             active: BUILTIN_NAME.to_string(),
             builtin,
             catalog,
             samples: Vec::new(),
-            glyphs: RefCell::new(HashMap::new()),
-            advances: RefCell::new(HashMap::new()),
+            glyphs: RefCell::new(FxMap::default()),
+            advances: RefCell::new(FxMap::default()),
         };
         if want != BUILTIN_NAME && !f.set_family(want) {
             log!("font {want:?} unavailable; using {BUILTIN_NAME}");
@@ -183,7 +240,7 @@ impl Fonts {
         }
         let Some(spec) = self.catalog.iter().find(|s| s.name == name).cloned() else { return false };
         let t = std::time::Instant::now();
-        match FontFamily::load(&spec.src) {
+        match FontFamily::load(&spec.src, &self.builtin) {
             Ok(fam) => {
                 self.family = fam;
                 self.active = spec.name;
@@ -208,7 +265,7 @@ impl Fonts {
             .iter()
             .map(|s| {
                 let f = match &s.src {
-                    Src::Builtin => builtin_font(0),
+                    Src::Builtin => Ok(self.builtin.clone()),
                     Src::Dir(d) => style_file(d, "Regular").ok_or_else(|| "missing".to_string()).and_then(|p| load_file(&p)),
                 };
                 match f {
@@ -241,7 +298,7 @@ impl Fonts {
         }
     }
 
-    fn font(&self, slot: usize) -> &Font {
+    fn font(&self, slot: usize) -> &FontArc {
         match slot {
             0..=3 => &self.family.fonts[slot],
             BUILTIN_SLOT => &self.builtin,
@@ -252,7 +309,7 @@ impl Fonts {
     /// Pick the font that actually has a glyph for `c`: the face itself, the family's
     /// Regular, then the built-in Regular; else a space or '?'.
     fn resolve(&self, face: Face, c: char) -> (usize, char) {
-        let has = |i: usize, c: char| self.font(i).lookup_glyph_index(c) != 0;
+        let has = |i: usize, c: char| self.font(i).glyph_id(c).0 != 0;
         let slot = face.idx();
         if has(slot, c) {
             (slot, c)
@@ -276,7 +333,8 @@ impl Fonts {
             return *a;
         }
         let (fi, rc) = self.resolve(face, c);
-        let a = self.font(fi).metrics(rc, px).advance_width;
+        let font = self.font(fi);
+        let a = scaled(font, px).h_advance(font.glyph_id(rc));
         self.advances.borrow_mut().insert(key, a);
         a
     }
@@ -292,14 +350,34 @@ impl Fonts {
             return g.clone();
         }
         let (fi, rc) = self.resolve(face, c);
-        let (m, bitmap) = self.font(fi).rasterize(rc, px);
-        let g = Rc::new(Glyph { m, bitmap });
+        let font = self.font(fi);
+        let sf = scaled(font, px);
+        let id = font.glyph_id(rc);
+        let adv = sf.h_advance(id);
+        let mut g = Glyph { adv, left: 0, top: 0, width: 0, height: 0, bitmap: Vec::new() };
+        let glyph = AbGlyph { id, scale: sf.scale(), position: point(0.0, 0.0) };
+        if let Some(o) = font.outline_glyph(glyph) {
+            let b = o.px_bounds();
+            let (w, h) = (b.width() as usize, b.height() as usize);
+            g.left = b.min.x as i32;
+            g.top = b.min.y as i32;
+            g.width = w;
+            g.height = h;
+            g.bitmap = vec![0u8; w * h];
+            o.draw(|x, y, c| {
+                let (x, y) = (x as usize, y as usize);
+                if x < w && y < h {
+                    g.bitmap[y * w + x] = (c * 255.0).round().clamp(0.0, 255.0) as u8;
+                }
+            });
+        }
+        let g = Rc::new(g);
         self.glyphs.borrow_mut().insert(key, g.clone());
         g
     }
 
     pub fn ascent(&self, face: Face, px: f32) -> f32 {
-        self.font(face.idx()).horizontal_line_metrics(px).map(|m| m.ascent).unwrap_or(px * 0.8)
+        scaled(self.font(face.idx()), px).ascent()
     }
 }
 
@@ -418,30 +496,30 @@ impl Canvas {
     /// Returns the advance width.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_text(&mut self, fonts: &Fonts, face: Face, px: f32, x: f32, baseline: i32, text: &str, v: u8) -> f32 {
+        let (cw, ch) = (self.w as i32, self.h as i32);
         let mut pen = x;
         for c in text.chars() {
             let g = fonts.glyph(face, px, c);
-            let m = &g.m;
-            let gx = pen.round() as i32 + m.xmin;
-            let gy = baseline - m.height as i32 - m.ymin;
-            for row in 0..m.height {
-                let yy = gy + row as i32;
-                if yy < 0 || yy >= self.h as i32 {
-                    continue;
-                }
-                for col in 0..m.width {
-                    let xx = gx + col as i32;
-                    if xx < 0 || xx >= self.w as i32 {
-                        continue;
+            let gx = pen.round() as i32 + g.left;
+            let gy = baseline + g.top;
+            // Clip the glyph rectangle to the canvas once, then blend whole row slices.
+            let (c0, c1) = ((-gx).max(0), (cw - gx).min(g.width as i32));
+            let (r0, r1) = ((-gy).max(0), (ch - gy).min(g.height as i32));
+            if c0 < c1 && r0 < r1 {
+                let (c0, c1) = (c0 as usize, c1 as usize);
+                for row in r0 as usize..r1 as usize {
+                    let src = &g.bitmap[row * g.width + c0..row * g.width + c1];
+                    let start = (gy + row as i32) as usize * self.w as usize + (gx + c0 as i32) as usize;
+                    let dst = &mut self.data[start..start + src.len()];
+                    for (d, &a) in dst.iter_mut().zip(src) {
+                        if a != 0 {
+                            let dv = *d as i32;
+                            *d = (dv + (v as i32 - dv) * a as i32 / 255) as u8;
+                        }
                     }
-                    let a = g.bitmap[row * m.width + col] as i32;
-                    if a == 0 {
-                        continue;
-                    }
-                    self.blend(xx, yy, v, a);
                 }
             }
-            pen += fonts.advance(face, px, c);
+            pen += g.adv;
         }
         pen - x
     }

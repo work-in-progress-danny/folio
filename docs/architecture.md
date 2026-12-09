@@ -1,9 +1,10 @@
 # Architecture
 
-Folio is one Rust binary with five dependencies: `fontdue` (glyph
-rasterising), `quick-xml`, `zip`, `jpeg-decoder` and `png`. On Linux it also
-uses `libc` and `memmap2`. The release build is static (`musl`), optimised for
-size, with `panic = "abort"`.
+Folio is one Rust binary with five dependencies: `ab_glyph` (glyph
+rasterising; it reads glyph outlines on demand, so opening a font costs almost
+nothing), `quick-xml`, `zip`, `jpeg-decoder` and `png`. On Linux it also uses
+`libc` and `memmap2`. The release build is static (`musl`), optimised for
+speed (`opt-level = 3`), with `panic = "abort"`.
 
 Five traits separate the program from the device, each with a real and a
 host implementation:

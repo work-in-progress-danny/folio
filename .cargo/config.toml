@@ -3,6 +3,9 @@ target = "armv7-unknown-linux-musleabihf"
 
 [target.armv7-unknown-linux-musleabihf]
 linker = "rust-lld"
+# The Clara BW's CPU is a Cortex-A53 running 32-bit (cpuinfo: implementer 0x41, part 0xd03,
+# with neon, vfpv4, idiva and crc32), so tune for it and use those instructions.
+rustflags = ["-C", "target-cpu=cortex-a53"]
 
 [alias]
 host = "run --target aarch64-apple-darwin --"

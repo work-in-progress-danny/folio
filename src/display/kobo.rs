@@ -91,13 +91,25 @@ impl Display for KoboDisplay {
         if r.w == 0 || r.h == 0 {
             return;
         }
+        let t = std::time::Instant::now();
         for y in r.y..r.y + r.h {
             let src = &canvas.data[(y * canvas.w + r.x) as usize..][..r.w as usize];
             let dst = &mut self.map[y as usize * self.stride + r.x as usize * 4..][..r.w as usize * 4];
-            for (px, &g) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
-                px.copy_from_slice(&[g, g, g, 0xFF]);
+            // One 32-bit store per pixel (BGRA, alpha 0xFF). The map is page-aligned and every
+            // row starts at a multiple of 4, so the slice is u32-aligned; fall back if not.
+            // SAFETY: any bit pattern is a valid u32.
+            let (pre, words, _) = unsafe { dst.align_to_mut::<u32>() };
+            if pre.is_empty() && words.len() == src.len() {
+                for (px, &g) in words.iter_mut().zip(src) {
+                    *px = u32::from_le_bytes([g, g, g, 0xFF]);
+                }
+            } else {
+                for (px, &g) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src) {
+                    px.copy_from_slice(&[g, g, g, 0xFF]);
+                }
             }
         }
+        let copy_us = t.elapsed().as_micros();
         self.marker = self.marker.wrapping_add(1).max(1);
         let (waveform_mode, update_mode) = match mode {
             Refresh::Full => (WAVEFORM_GC16, UPDATE_FULL),
@@ -120,11 +132,15 @@ impl Display for KoboDisplay {
             log!("HWTCON_SEND_UPDATE failed: {e}");
             return;
         }
+        let mut wait_ms = 0;
         if mode == Refresh::Full {
+            let t = std::time::Instant::now();
             let mut marker = self.marker;
             if let Err(e) = ioctl(fd, HWTCON_WAIT_FOR_UPDATE_COMPLETE, (&mut marker as *mut u32).cast()) {
                 log!("HWTCON_WAIT_FOR_UPDATE_COMPLETE failed: {e}");
             }
+            wait_ms = t.elapsed().as_millis();
         }
+        log!("fb: copy {} px in {:.1} ms, wait {wait_ms} ms", r.w * r.h, copy_us as f64 / 1000.0);
     }
 }

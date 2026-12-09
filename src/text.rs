@@ -63,9 +63,23 @@ fn words_of(spans: &[Span], force_bold: bool) -> Vec<Word> {
     let mut cur: Option<Word> = None;
     for sp in spans {
         let face = Face::of(sp.italic, sp.bold || force_bold);
-        for c in sp.text.chars() {
-            match c {
-                '\n' => match cur.take() {
+        let text = sp.text.as_str();
+        // Text between separators is appended to the current word as one slice.
+        let flush = |cur: &mut Option<Word>, seg: &str| {
+            if !seg.is_empty() {
+                let w = cur.get_or_insert_with(|| Word { pieces: Vec::new(), space: face, brk: false });
+                push_run(&mut w.pieces, face, seg);
+            }
+        };
+        let mut start = 0;
+        for (i, c) in text.char_indices() {
+            if c != '\n' && c != ' ' {
+                continue;
+            }
+            flush(&mut cur, &text[start..i]);
+            start = i + 1;
+            if c == '\n' {
+                match cur.take() {
                     Some(mut w) => {
                         w.brk = true;
                         w.space = face;
@@ -76,20 +90,13 @@ fn words_of(spans: &[Span], force_bold: bool) -> Vec<Word> {
                             l.brk = true;
                         }
                     }
-                },
-                ' ' => {
-                    if let Some(mut w) = cur.take() {
-                        w.space = face;
-                        words.push(w);
-                    }
                 }
-                c => {
-                    let w = cur.get_or_insert_with(|| Word { pieces: Vec::new(), space: face, brk: false });
-                    let mut b = [0u8; 4];
-                    push_run(&mut w.pieces, face, c.encode_utf8(&mut b));
-                }
+            } else if let Some(mut w) = cur.take() {
+                w.space = face;
+                words.push(w);
             }
         }
+        flush(&mut cur, &text[start..]);
     }
     if let Some(w) = cur {
         words.push(w);
@@ -130,10 +137,22 @@ fn wrap(w: &WrapIn, words: &[Word]) -> Vec<WLine> {
     let (mut cur, mut used) = new_line(true, 0);
     let mut nwords = 0; // words on the current line
     let mut prev_space = Face::Regular;
+    // Width of " " per face, measured on first use.
+    let mut space_w: [Option<f32>; 4] = [None; 4];
+    let mut space = |f: Face| -> f32 {
+        let i = match f {
+            Face::Regular => 0,
+            Face::Italic => 1,
+            Face::Bold => 2,
+            Face::BoldItalic => 3,
+            Face::Sample(_) => return w.m.width(f, w.px, " "),
+        };
+        *space_w[i].get_or_insert_with(|| w.m.width(f, w.px, " "))
+    };
     for (wi, word) in words.iter().enumerate() {
         let ww: f32 = word.pieces.iter().map(|(f, s)| w.m.width(*f, w.px, s)).sum();
         let avail = w.width - w.right - cur.x;
-        let sp = if nwords > 0 { w.m.width(prev_space, w.px, " ") } else { 0.0 };
+        let sp = if nwords > 0 { space(prev_space) } else { 0.0 };
         if nwords > 0 && used + sp + ww > avail {
             let (n, u) = new_line(false, wi);
             lines.push(std::mem::replace(&mut cur, n));
@@ -144,10 +163,11 @@ fn wrap(w: &WrapIn, words: &[Word]) -> Vec<WLine> {
             cur.first_word = wi;
         }
         let avail = w.width - w.right - cur.x;
-        if used + (if nwords > 0 { w.m.width(prev_space, w.px, " ") } else { 0.0 }) + ww <= avail || ww <= 0.0 {
+        let sp = if nwords > 0 { space(prev_space) } else { 0.0 };
+        if used + sp + ww <= avail || ww <= 0.0 {
             if nwords > 0 {
                 push_run(&mut cur.runs, prev_space, " ");
-                used += w.m.width(prev_space, w.px, " ");
+                used += sp;
             }
             for (f, s) in &word.pieces {
                 push_run(&mut cur.runs, *f, s);
@@ -284,16 +304,20 @@ pub fn paginate_chapter(m: &dyn Measure, p: &Params, blocks: &[Block]) -> Vec<Pa
     }
     let mut pages: Vec<Vec<Item>> = Vec::new();
     let mut cur: Vec<Item> = Vec::new();
+    // Running height of `cur`, equal to `extent(&cur, pages.is_empty())`.
+    let mut used = 0;
     for it in items {
-        let first = pages.is_empty();
-        let used = extent(&cur, first);
+        let mut first = pages.is_empty();
         let g = gap(cur.last(), &it, first);
         if !cur.is_empty() && used + g + it.line.h > p.body_h {
             // Keep headings with what follows: carry trailing keep-with-next lines over.
             let k = cur.iter().rev().take_while(|i| i.keep).count();
             let carry = if k < cur.len() { cur.split_off(cur.len() - k) } else { Vec::new() };
             pages.push(std::mem::replace(&mut cur, carry));
+            first = false;
+            used = extent(&cur, first);
         }
+        used += gap(cur.last(), &it, first) + it.line.h;
         cur.push(it);
     }
     if !cur.is_empty() {
@@ -306,9 +330,15 @@ pub fn paginate_chapter(m: &dyn Measure, p: &Params, blocks: &[Block]) -> Vec<Pa
             let start = (items[0].block, items[0].word);
             let mut y = 0;
             let mut lines = Vec::with_capacity(items.len());
-            for (i, it) in items.iter().enumerate() {
-                y += gap(i.checked_sub(1).map(|j| &items[j]), it, pi == 0);
-                let mut l = it.line.clone();
+            let mut prev_after: Option<i32> = None;
+            for it in items {
+                y += match prev_after {
+                    Some(a) => a.max(it.before),
+                    None if pi == 0 => it.before,
+                    None => 0,
+                };
+                prev_after = Some(it.after);
+                let mut l = it.line;
                 l.y = y;
                 y += l.h;
                 lines.push(l);
