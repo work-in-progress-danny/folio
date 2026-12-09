@@ -8,14 +8,16 @@ Folio is a personal work in progress. It supports one device, one book format
 and one way of laying out text. Read [Risks](#risks-and-recovery) before
 putting it on a device you care about.
 
-| Library | Reader | Reader menu |
+| Library | Library menu | Reader |
 | :---: | :---: | :---: |
-| <img src="docs/screenshots/library.png" width="260" alt="Library screen with a Continue reading card, recent books and the full list by author"> | <img src="docs/screenshots/reader.png" width="260" alt="A page of Pride and Prejudice in the reader"> | <img src="docs/screenshots/reader-menu.png" width="260" alt="Reader menu with book progress, navigation buttons and frontlight controls"> |
-| **Contents** | **Text settings** | **Sleep screen** |
-| <img src="docs/screenshots/contents.png" width="260" alt="Table of contents with the current chapter marked"> | <img src="docs/screenshots/settings.png" width="260" alt="Text settings with size, spacing, auto sleep and a font list"> | <img src="docs/screenshots/sleep.png" width="260" alt="Sleep screen with generated ASCII art and the book title"> |
+| <img src="docs/screenshots/library.png" width="260" alt="Library screen with a Continue reading card, recent books and the full list by author"> | <img src="docs/screenshots/library-menu.png" width="260" alt="Library menu with the backlight key, light and warmth bars, and Aa Text and USB buttons"> | <img src="docs/screenshots/reader.png" width="260" alt="A page of Pride and Prejudice in the reader"> |
+| **Reader menu** | **Backlight off** | **Contents** |
+| <img src="docs/screenshots/reader-menu.png" width="260" alt="Reader menu: navigation buttons, title and progress at the top, backlight key and light and warmth bars at the bottom, with the page between"> | <img src="docs/screenshots/reader-menu-backlight-off.png" width="260" alt="Reader menu with the backlight switched off: the key reads Off and the light bars are dotted"> | <img src="docs/screenshots/contents.png" width="260" alt="Table of contents with the current chapter marked"> |
+| **Text settings** | **Sleep screen, book open** | **Sleep screen, no book** |
+| <img src="docs/screenshots/settings.png" width="260" alt="Text settings with size, spacing, auto sleep and a font list"> | <img src="docs/screenshots/sleep.png" width="260" alt="Sleep screen with generated ASCII art and the book title"> | <img src="docs/screenshots/sleep-poster.png" width="260" alt="Sleep screen with a pixel-art poster of Diogenes from The School of Athens and the FOLIO title"> |
 
 Screenshots are rendered on a computer with `--png` at the device's
-1072×1448 resolution, using sample books made from public-domain text.
+1072×1448 resolution, using public-domain books from Project Gutenberg.
 
 ## What it does
 
@@ -28,7 +30,9 @@ Screenshots are rendered on a computer with `--png` at the device's
   gets a gray box. Long-press it again to remove the mark.
 - **Text settings.** Font family, size, line spacing. Nine font families ship
   with it, plus one built into the binary.
-- **Frontlight.** Brightness, and warmth on hardware that has it.
+- **Frontlight.** Brightness, and warmth on hardware that has it, set with
+  twenty tappable bars each. A backlight key switches the light off and on
+  without losing the levels.
 - **Sleep.** A short press of the power button, the sleep cover, or an idle
   timeout suspend the device. Holding the power button for two seconds powers
   it off; after three hours asleep it powers off by itself. With no book open, the
@@ -61,10 +65,9 @@ Screenshots are rendered on a computer with `--png` at the device's
 
 ## Status
 
-The last commit on `main` builds and its tests pass. The working tree is
-ahead of it: uncommitted work adds a shared menu panel, a generated ASCII-art
-sleep screen and a per-book cover picker. The screenshots and the usage notes
-below show that newer interface. A book's own cover image is not shown.
+Everything is committed on `main`, and the build there passes its tests and
+clippy. The screenshots and the usage notes below show the current interface.
+A book's own cover image is not shown.
 
 ## Requirements
 
